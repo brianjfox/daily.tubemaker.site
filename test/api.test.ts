@@ -82,7 +82,7 @@ describe("a normal run with stand-in services", () => {
     expect(ep.video.durationSec).toBe(330);
     expect(ep.error.message).toContain("5:30");
     expect(fakeControl.youtubeUploads).toHaveLength(0);
-    expect(actions).toEqual({ retry: false, startOver: true, proceed: false, approve: false, reject: false, delete: true });
+    expect(actions).toEqual({ retry: false, startOver: true, proceed: false, approve: false, reject: false, post: false, delete: true });
   });
 });
 
@@ -220,7 +220,7 @@ describe("Run now, preview, settings", () => {
     const { call } = await fresh({ preview: true });
     const { episode: ep, actions } = await runNowAndWait(call);
     expect(ep.status).toBe("review");
-    expect(actions).toEqual({ retry: false, startOver: false, proceed: false, approve: true, reject: true, delete: true });
+    expect(actions).toEqual({ retry: false, startOver: false, proceed: false, approve: true, reject: true, post: true, delete: true });
     expect(fakeControl.youtubeUploads).toHaveLength(0);
     await call("POST", `/api/episodes/${ep.id}/approve`);
     await waitIdle();

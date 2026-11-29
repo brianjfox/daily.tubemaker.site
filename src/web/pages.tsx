@@ -1,6 +1,6 @@
 import { clock, config } from "../config";
 import { MIN_PASSWORD } from "../dashboard-password";
-import { formatDuration } from "../pipeline/run";
+import { formatDuration, postBlocked } from "../pipeline/run";
 import { STATUS_LABEL, STEP_LABEL, type Run, type RunSummary, type Settings } from "../types";
 import type { Choice } from "../services/types";
 import { raw } from "hono/html";
@@ -218,7 +218,7 @@ export function EpisodesPage(p: EpisodesView) {
             </thead>
             <tbody>
               {p.runs.map((r) => (
-                <tr data-episode-menu={`/episodes/${encodeURIComponent(r.id)}/delete`} data-testid="episode-row">
+                <tr {...menuAttrs(r)} data-testid="episode-row">
                   <td data-label="Date" class="num">
                     {fmtDay(r.date)}
                   </td>
@@ -249,21 +249,33 @@ export function EpisodesPage(p: EpisodesView) {
           </table>
         )}
       </div>
-      {p.runs.length ? <p class="small muted">Right-click an episode for more, such as Delete episode.</p> : null}
+      {p.runs.length ? <p class="small muted">Right-click an episode to post its video or delete it.</p> : null}
       <EpisodeMenu />
     </Page>
   );
 }
 
+/** What the right-click menu needs to know about an episode: its delete page, its post address, and why posting is off (if it is). */
+function menuAttrs(run: { id: string; status: Run["status"]; video?: unknown; youtube?: unknown }) {
+  const at = `/episodes/${encodeURIComponent(run.id)}`;
+  return { "data-episode-menu": `${at}/delete`, "data-episode-post": `${at}/post`, "data-post-blocked": postBlocked(run) };
+}
+
 /**
- * The right-click menu on each episode row (and the episode page's title): one item, Delete episode,
- * which opens the confirmation page. Escape, a click elsewhere or scrolling closes it. Phones have the
- * Delete button on the episode page instead.
+ * The right-click menu on each episode row (and the episode page's title). Post video posts a finished
+ * video to YouTube; it is greyed out, with the reason as its tooltip, when the video is already posted
+ * or not finished being made. Delete episode opens the confirmation page. Escape, a click elsewhere or
+ * scrolling closes the menu. Phones have the buttons on the episode page instead.
  */
 export function EpisodeMenu() {
   return (
     <>
       <div id="episode-menu" class="ctx" role="menu" hidden>
+        <form method="post" action="#">
+          <button role="menuitem" type="submit" data-testid="menu-post">
+            Post video
+          </button>
+        </form>
         <a role="menuitem" href="#" data-testid="menu-delete">
           Delete episode
         </a>
@@ -272,18 +284,24 @@ export function EpisodeMenu() {
 (function () {
   var menu = document.getElementById("episode-menu");
   var item = menu.querySelector("a");
+  var postForm = menu.querySelector("form");
+  var postItem = postForm.querySelector("button");
   function close() { menu.hidden = true; }
   document.addEventListener("contextmenu", function (e) {
     var el = e.target.closest && e.target.closest("[data-episode-menu]");
     if (!el) { close(); return; }
     e.preventDefault();
     item.setAttribute("href", el.getAttribute("data-episode-menu"));
+    var blocked = el.getAttribute("data-post-blocked") || "";
+    postForm.setAttribute("action", el.getAttribute("data-episode-post"));
+    postItem.disabled = blocked !== "";
+    postItem.title = blocked;
     menu.hidden = false;
     var x = Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 8);
     var y = Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 8);
     menu.style.left = Math.max(0, x) + "px";
     menu.style.top = Math.max(0, y) + "px";
-    item.focus();
+    (postItem.disabled ? item : postItem).focus();
   });
   document.addEventListener("click", function (e) { if (!menu.contains(e.target)) close(); });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
@@ -460,7 +478,7 @@ export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run;
       <EpisodeMenu />
       <div class="head">
         <div>
-          <h1 data-episode-menu={`/episodes/${encodeURIComponent(run.id)}/delete`}>{run.title || `Episode for ${fmtDay(run.date)}`}</h1>
+          <h1 {...menuAttrs(run)}>{run.title || `Episode for ${fmtDay(run.date)}`}</h1>
           <p class="sub">
             <span data-testid="episode-show-name">{run.showName ?? "AI Daily"}</span> · {fmtDay(run.date)} ·{" "}
             {run.trigger === "schedule" ? "started by the schedule" : "started with Run now"} · <StatusBadge status={run.status} />

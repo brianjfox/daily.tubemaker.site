@@ -304,6 +304,7 @@ export function createApp() {
       proceed: run.status === "needs_attention" && run.error?.code === "too_few",
       approve: run.status === "review",
       reject: run.status === "review",
+      post: pipeline.canPost(run),
       delete: pipeline.deleteInfo(run, await pipeline.today()).allowed,
     };
     return c.json({ episode: run, actions });
@@ -325,12 +326,12 @@ export function createApp() {
     approve: pipeline.approve,
     reject: pipeline.reject,
   };
-  app.post("/api/episodes/:id/:action{retry|start-over|approve|reject|proceed}", async (c) => {
+  app.post("/api/episodes/:id/:action{retry|start-over|approve|reject|proceed|post}", async (c) => {
     const action = c.req.param("action");
-    if (action === "approve") {
-      // While the schedule is off, Approve asks first (the old app may post the same show that day).
+    if (action === "approve" || action === "post") {
+      // While the schedule is off, Approve and Post ask first (the old app may post the same show that day).
       const body = (await c.req.json().catch(() => ({}))) as { confirm?: boolean };
-      return c.json({ episode: await pipeline.approve(c.req.param("id"), body.confirm === true) });
+      return c.json({ episode: await pipeline[action](c.req.param("id"), body.confirm === true) });
     }
     return c.json({ episode: await actions[action]!(c.req.param("id")) });
   });
@@ -487,17 +488,20 @@ export function createApp() {
     "start-over": "Starting over from gathering news.",
     proceed: "Making the episode with the stories that were found.",
     approve: "Approved. Posting to YouTube.",
+    post: "Posting to YouTube.",
     reject: "Rejected. The video will not be posted.",
   };
-  app.post("/episodes/:id/:action{retry|start-over|approve|reject|proceed}", async (c) => {
+  app.post("/episodes/:id/:action{retry|start-over|approve|reject|proceed|post}", async (c) => {
     const id = c.req.param("id");
     const action = c.req.param("action");
+    const posts = action === "approve" || action === "post";
     try {
-      if (action === "approve" && !(await isLive())) await pipeline.approve(id, false);
+      if (posts && !(await isLive())) await pipeline[action](id, false);
+      else if (action === "post") await pipeline.post(id);
       else await actions[action]!(id);
       return back(c, `/episodes/${id}`, DONE[action]!);
     } catch (e) {
-      if (e instanceof ActionError && e.needsConfirm && action === "approve") return c.html(<ConfirmApprovePage id={id} message={e.message} />);
+      if (e instanceof ActionError && e.needsConfirm && posts) return c.html(<ConfirmApprovePage id={id} message={e.message} />);
       if (e instanceof ActionError) return back(c, `/episodes/${id}`, e.message, "err");
       throw e;
     }

@@ -14,7 +14,7 @@ import { importDefaults, importFromOldApp, importLog, type ImportReport } from "
 import { listBackups, runBackup, spaceConfigured } from "../ops/backup";
 import { cleanUp } from "../ops/cleanup";
 import { diskUsage, gb } from "../ops/disk";
-import { ActionError, advanceActive, approve, drivesInBackground, today } from "../pipeline/run";
+import { ActionError, advanceActive, drivesInBackground, post, today } from "../pipeline/run";
 import { tickerQuotes } from "../prices/cache";
 import { PlainError } from "../retry";
 import { tick } from "../scheduler";
@@ -259,11 +259,11 @@ export function serverRoutes(app: Hono) {
       throw e;
     }
   });
-  // Approve while not live asks first (the old app may post the same show that day).
+  // Approve and Post video while not live ask first (the old app may post the same show that day).
   app.post("/episodes/:id/approve-anyway", async (c) => {
     const id = c.req.param("id");
     try {
-      await approve(id, true);
+      await post(id, true);
       return back(c, `/episodes/${id}`, "Approved. Posting to YouTube.");
     } catch (e) {
       if (e instanceof ActionError) return back(c, `/episodes/${id}`, e.message, "err");
