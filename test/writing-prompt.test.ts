@@ -80,6 +80,7 @@ FIXED RULES FROM THE APP. These always apply and override anything above that di
 HEADLINE: a short on-screen headline for the story, at most 60 characters
 TICKER: the stock ticker of the publicly listed company the story is about, ONLY when the story is about that company's finances (results, share price, a deal or a market reaction) and the ticker or company is named in the story; otherwise NONE
 then the spoken words for that story. Its first sentence introduces the story while the host looks at the camera.
+- Each story's spoken words are at least 4 full sentences. Say more about what the news material gives (what happened, who is involved, the details and why it matters) rather than adding anything that is not there.
 - Use ONLY facts stated in the news material. Do not add numbers, names, quotes or claims that are not there. Invent nothing.
 - Name the outlet that reported each story.
 - The video already opens with the host saying "Hello and welcome." and closes with "That's all.". The app adds both word for word. Do NOT write any greeting, welcome, introduction of the host, goodbye or sign-off of your own.

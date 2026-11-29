@@ -253,6 +253,8 @@ export type Run = {
     last?: StoryPart[];
     /** Story blocks already kept while the writer is asked again for the missing ones. */
     got?: StoryPart[];
+    /** Stories asked for again because they had fewer than four sentences, as first written. */
+    thin?: StoryPart[];
     /** Drafts are counted from the attempt after this one (set when the owner asks for writing again). */
     since?: number;
     /** The last draft still left stories out and the episode waits for the owner. */

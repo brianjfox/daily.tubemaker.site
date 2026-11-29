@@ -50,6 +50,7 @@ It saves, with a plain warning, a text that leaves out:
 
 - The app says your sign-on and sign-off itself, word for word, around the writer's script.
 - The app checks the 1 to 5 minute length itself and asks for a rewrite, up to 3 tries in all, shortening the last one if it is still too long.
+- The app checks that every story has at least 4 sentences and asks for a story that falls short to be written again, also when your text leaves the rule out. A story still short after 3 tries is kept as written, with a note on the episode page, rather than left out or padded.
 - The app takes markdown and --- separator lines out of every word sent to HeyGen.
 - The app keeps only the writer's story blocks (a HEADLINE: line and spoken words, matched to a real story) and throws away everything else: text before the first block or after the last, notes, caveats, apologies or remarks about the stories, their selection or the show's subject, and any goodbye or sign-off the writer adds. What was thrown away is listed, folded away, on the episode page.
 - The app adds the AI-generated label and every source link to the YouTube description.
@@ -71,6 +72,7 @@ FIXED RULES FROM THE APP. These always apply and override anything above that di
 HEADLINE: a short on-screen headline for the story, at most 60 characters
 TICKER: the stock ticker of the publicly listed company the story is about, ONLY when the story is about that company's finances (results, share price, a deal or a market reaction) and the ticker or company is named in the story; otherwise NONE
 then the spoken words for that story. Its first sentence introduces the story while the host looks at the camera.
+- Each story's spoken words are at least 4 full sentences. Say more about what the news material gives (what happened, who is involved, the details and why it matters) rather than adding anything that is not there.
 - Use ONLY facts stated in the news material. Do not add numbers, names, quotes or claims that are not there. Invent nothing.
 - Name the outlet that reported each story.
 - The video already opens with the host saying "{sign-on}" and closes with "{sign-off}". The app adds both word for word. Do NOT write any greeting, welcome, introduction of the host, goodbye or sign-off of your own.

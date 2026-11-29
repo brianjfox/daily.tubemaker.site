@@ -25,6 +25,34 @@ export function budget(wpm: number, storyCount: number, fixedWords = 0) {
   return { minWords, maxWords, targetWords, maxStories };
 }
 
+/** The fewest sentences a story's spoken words may have. */
+export const MIN_SENTENCES = 4;
+
+const ABBREVIATION = /(?:^|[\s("“])(?:mr|mrs|ms|dr|prof|sen|rep|gov|gen|col|lt|sgt|st|jr|sr|inc|ltd|corp|co|vs|etc|no|approx|est|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|[a-z](?:\.[a-z])*)\.$/i;
+
+/**
+ * How many sentences a story's spoken words have. A full stop inside a number ("3.5"), after an
+ * abbreviation or initials ("Dr.", "Inc.", "U.S.") or inside a web name does not end a sentence;
+ * words left after the last full stop count as one more.
+ */
+export function countSentences(text: string): number {
+  const t = spokenText(text).replace(/\s+/g, " ").trim();
+  if (!t) return 0;
+  let n = 0;
+  let from = 0;
+  const end = /[.!?]+["'”’)\]]*(?=\s|$)/g;
+  for (let m = end.exec(t); m; m = end.exec(t)) {
+    const upTo = t.slice(from, m.index + m[0].length);
+    const last = m.index + m[0].length >= t.length;
+    // "Dr. Smith", "U.S. regulators": not an end unless the text stops here.
+    if (!last && m[0].startsWith(".") && !m[0].startsWith("..") && ABBREVIATION.test(t.slice(0, m.index + 1))) continue;
+    if (/[\p{L}\p{N}]/u.test(upTo)) n++;
+    from = m.index + m[0].length;
+  }
+  if (/[\p{L}\p{N}]/u.test(t.slice(from))) n++;
+  return n;
+}
+
 const sentencesOf = (text: string) => (text.match(/[^.!?]+[.!?]+["')]*\s*/g) || [text]).map((s) => s.trim()).filter(Boolean);
 
 /** The first sentence (spoken looking at the camera) and the rest of a story's words. */
@@ -453,14 +481,31 @@ export function trimParts(parts: StoryPart[], maxWords: number): StoryPart[] {
 export type Messages = { signOn: string; signOff: string; /** The show's subject prompt. */ prompt?: string; /** The show's whole template ("" the default). */ template?: string };
 
 export type Budget = ReturnType<typeof budget>;
-export type Written = { parts: StoryPart[]; script: string; words: number; rewrites: number };
+export type Written = { parts: StoryPart[]; script: string; words: number; rewrites: number; /** Something the owner should know about the finished script, in plain words. */ note?: string };
 /** How many drafts the writer is asked for at most (the first and up to two rewrites). */
 export const MAX_DRAFTS = 3;
 
 const doneWith = (parts: StoryPart[], fixed: number, rewrites: number): Written => ({ parts, script: joinParts(parts), words: partWords(parts) + fixed, rewrites });
 
 /** The writing so far for one script: what to tell the writer, the last full draft, and the story blocks already kept. */
-export type DraftState = { feedback?: string; last?: StoryPart[]; got?: StoryPart[] };
+export type DraftState = {
+  feedback?: string;
+  last?: StoryPart[];
+  got?: StoryPart[];
+  /** Stories asked for again because they had too few sentences, as first written: kept when the new answer leaves one out. */
+  thin?: StoryPart[];
+};
+
+const tooThin = (parts: StoryPart[]) => parts.filter((p) => countSentences(p.text) < MIN_SENTENCES);
+const thinList = (stories: Story[], thin: StoryPart[]) =>
+  thin.map((p) => `story ${stories.findIndex((s) => s.id === p.storyId) + 1} ("${p.headline}") has ${countSentences(p.text)}`).join(", ");
+/** Said on the episode page when the last draft still has a story under the minimum; the story is kept as written. */
+const thinNote = (stories: Story[], parts: StoryPart[]) => {
+  const thin = tooThin(parts);
+  return thin.length
+    ? `Every story should have at least ${MIN_SENTENCES} sentences, but after ${MAX_DRAFTS} tries ${thinList(stories, thin)}. ${thin.length === 1 ? "It was" : "They were"} kept as written rather than left out or padded with facts that are not in the news.`
+    : undefined;
+};
 
 const inOrder = (stories: Story[], parts: StoryPart[]) =>
   stories.flatMap((s) => {
@@ -508,7 +553,15 @@ export function takeDraft(
   const asked = nextAsk(stories, b, state.got).stories;
   const r = readParts(text, asked, messages);
   const { discarded } = r;
-  const merged = inOrder(stories, [...(state.got ?? []), ...r.parts]);
+  // A story asked for again for having too few sentences keeps its first words when the new answer
+  // leaves it out, or comes back with even fewer sentences (an apology, say, in place of the story).
+  const before = state.thin ?? [];
+  const better = r.parts.filter((p) => {
+    const was = before.find((t) => t.storyId === p.storyId);
+    return !was || countSentences(p.text) >= countSentences(was.text);
+  });
+  const fresh = inOrder(stories, [...(state.got ?? []), ...better]);
+  const merged = inOrder(stories, [...fresh, ...before.filter((t) => !fresh.some((p) => p.storyId === t.storyId))]);
   const missing = stories.filter((s) => !merged.some((p) => p.storyId === s.id));
   const lastDraft = draft + 1 >= MAX_DRAFTS;
   if (missing.length) {
@@ -523,10 +576,28 @@ export function takeDraft(
       },
     };
   }
+  // Every story has at least MIN_SENTENCES sentences: only the stories that fall short are asked for again.
+  const thin = tooThin(merged);
+  if (thin.length && !lastDraft) {
+    const keep = merged.filter((p) => !thin.includes(p));
+    return {
+      discarded,
+      again: {
+        feedback:
+          `Every story must have at least ${MIN_SENTENCES} full sentences, but ${thinList(stories, thin)}. Write ${thin.length === 1 ? "that story" : "those stories"} again with at least ${MIN_SENTENCES} sentences each, ` +
+          "saying more about what the news material gives (what happened, who is involved, the details and why it matters) without inventing facts.",
+        got: keep.length ? keep : undefined,
+        thin,
+        last: state.last,
+      },
+    };
+  }
+  const note = thinNote(stories, merged);
+  const withNote = (w: Written): Written => (note ? { ...w, note } : w);
   const words = partWords(merged);
   const tooLong = merged.some((p) => p.text.length > MAX_CHARS);
-  if (words >= b.minWords && words <= b.maxWords && !tooLong) return { done: doneWith(merged, fixed, draft), discarded };
-  if (lastDraft) return { done: finishDrafts(merged, undefined, b, fixed), discarded };
+  if (words >= b.minWords && words <= b.maxWords && !tooLong) return { done: withNote(doneWith(merged, fixed, draft)), discarded };
+  if (lastDraft) return { done: withNote(finishDrafts(merged, undefined, b, fixed)), discarded };
   return {
     discarded,
     again: {
