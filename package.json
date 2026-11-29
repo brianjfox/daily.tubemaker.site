@@ -1,0 +1,28 @@
+{
+  "name": "daily-ai-news",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/server.ts",
+    "start": "NODE_ENV=production bun src/server.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "export-secret-key": "bun scripts/export-secret-key.ts",
+    "restore-backup": "bun scripts/restore-backup.ts",
+    "proof:avatars": "bun scripts/proof/avatars.ts",
+    "proof:key-grid": "bun scripts/proof/key-grid.ts",
+    "proof:render-time": "bun scripts/proof/render-time.ts",
+    "proof:ticker": "bun scripts/proof/ticker.ts",
+    "proof:video-tools": "bun scripts/proof/video-tools.ts"
+  },
+  "dependencies": {
+    "@types/bun": "1.4.5",
+    "@types/nodemailer": "8.0.2",
+    "hono": "4.13.22",
+    "jpeg-js": "0.4.4",
+    "nodemailer": "10.6.1",
+    "typescript": "7.0.2",
+    "zod": "4.6.7"
+  }
+}

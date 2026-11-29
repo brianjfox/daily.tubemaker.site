@@ -1,0 +1,19 @@
+# HTTPS for the dashboard. Caddy gets a free certificate for DOMAIN, renews it by itself, and sends
+# plain http to https. To try the certificate against the staging service first (no rate limits),
+# set ACME_CA=https://acme-staging-v02.api.letsencrypt.org/directory in /etc/dailynews/app.env.
+{
+	email {$ACME_EMAIL}
+	acme_ca {$ACME_CA}
+}
+
+{$DOMAIN} {
+	encode gzip
+	request_body {
+		max_size 40MB
+	}
+	reverse_proxy app:3000
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

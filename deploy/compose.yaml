@@ -1,0 +1,51 @@
+# The droplet's two containers: the app (Bun + ffmpeg) and Caddy, which gets and renews the HTTPS
+# certificate for DOMAIN and passes requests to the app. Only Caddy publishes ports (80 and 443).
+# Start (from the project folder):
+#   docker compose --env-file /etc/dailynews/app.env -f deploy/compose.yaml up -d --build
+name: dailynews
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ${APP_ENV_FILE:-/etc/dailynews/app.env}
+    environment:
+      DATA_DIR: /data
+      PORT: "3000"
+    volumes:
+      - appdata:/data
+    expose:
+      - "3000"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in /etc/dailynews/app.env}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in /etc/dailynews/app.env}
+      ACME_CA: ${ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  appdata:
+  caddy_data:
+  caddy_config:
