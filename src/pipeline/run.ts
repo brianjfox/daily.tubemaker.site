@@ -916,18 +916,49 @@ export async function proceedAnyway(id: string): Promise<Run> {
   return run;
 }
 
+const notLiveQuestion = (run: Run) =>
+  `The schedule is off (not live yet). If the old app is still posting, it may post ${run.showName ?? "this show"}'s episode for the same day too. Post this episode to YouTube anyway?`;
+
 export async function approve(id: string, confirm = true): Promise<Run> {
   const run = await getOr404(id);
   if (run.status !== "review") throw new ActionError("Only an episode that is ready for review can be approved.");
-  if (!confirm && !(await isLive()))
-    throw new ActionError(
-      `The schedule is off (not live yet). If the old app is still posting, it may post ${run.showName ?? "this show"}'s episode for the same day too. Post this episode to YouTube anyway?`,
-      409,
-      true,
-    );
+  if (!confirm && !(await isLive())) throw new ActionError(notLiveQuestion(run), 409, true);
   run.approvedAt = clock.now().toISOString();
   run.attemptStartedAt = run.approvedAt;
   await setStatus(run, "posting", "Approved");
+  void startRun(id);
+  return run;
+}
+
+/**
+ * Whether "Post video" applies: the video is finished, it is not on YouTube, and nothing is working on
+ * the episode. That is an episode ready for review, a rejected one, or one that failed after its video
+ * was made (for example while posting).
+ */
+export function canPost(run: Pick<Run, "id" | "status"> & { video?: unknown; youtube?: unknown }): boolean {
+  return Boolean(run.video) && !run.youtube && ["review", "rejected", "failed"].includes(run.status) && !isRunning(run.id);
+}
+
+/** Why "Post video" is greyed out for an episode, in the owner's words ("" when it can be posted). */
+export function postBlocked(run: Pick<Run, "id" | "status"> & { video?: unknown; youtube?: unknown }): string {
+  if (canPost(run)) return "";
+  if (run.youtube || run.status === "posted") return "This video is already on YouTube.";
+  if (run.status === "posting") return "This video is being posted now.";
+  return "The video is not finished being made.";
+}
+
+/** "Post video": post an episode's finished video to YouTube, whether it waits for review, was rejected, or failed after the video was made. */
+export async function post(id: string, confirm = true): Promise<Run> {
+  const run = await getOr404(id);
+  if (run.status === "review") return approve(id, confirm);
+  if (!canPost(run)) throw new ActionError(postBlocked(run) || "This episode cannot be posted now.");
+  if (!confirm && !(await isLive())) throw new ActionError(notLiveQuestion(run), 409, true);
+  const was = run.status;
+  run.approvedAt = clock.now().toISOString();
+  run.attemptStartedAt = run.approvedAt;
+  run.error = undefined;
+  run.failedStep = undefined;
+  await setStatus(run, "posting", was === "rejected" ? "Posted after being rejected" : "Posting again");
   void startRun(id);
   return run;
 }
