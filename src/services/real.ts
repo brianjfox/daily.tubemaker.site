@@ -7,6 +7,7 @@ import type { Source } from "../types";
 import { mailer } from "./mailer";
 import { realPrices } from "./prices";
 import { realFootage } from "./footage";
+import type { SmtpServer } from "./mailer";
 import type { Choice, ClipRequest, FeedItem, HeygenRequest, HeygenService, HeygenVideo, MailService, NewsService, Services, WriterService, YoutubeService } from "./types";
 
 const UA = "DailyAINewsBot/1.0";
@@ -678,16 +679,50 @@ export const realYoutube: YoutubeService = {
   },
 };
 
+/**
+ * How email is sent now: through the email server entered in Settings, else through the SMTP_URL
+ * the server was started with; undefined when neither is set. The sender is the one from Settings,
+ * else MAIL_FROM, else the user name when it is an email address.
+ */
+export async function mailSetup(): Promise<{ smtp?: SmtpServer; smtpUrl?: string; from: string; via: string } | undefined> {
+  const s = await store.settings();
+  if (s.smtpHost) {
+    const from = s.mailFrom || process.env.MAIL_FROM || (s.smtpUser.includes("@") ? `Daily AI News <${s.smtpUser}>` : config.mailFrom);
+    const password = s.smtpUser ? ((await store.secret("smtpPassword")) ?? "") : "";
+    return { smtp: { host: s.smtpHost, port: s.smtpPort, security: s.smtpSecurity, user: s.smtpUser, password }, from, via: `${s.smtpHost}, port ${s.smtpPort}` };
+  }
+  if (config.smtpUrl) return { smtpUrl: config.smtpUrl, from: s.mailFrom || config.mailFrom, via: "the SMTP_URL the server was started with" };
+  return undefined;
+}
+
+/** A sending problem in plain words, with the email server's own words and nothing that looks like a password. */
+function mailProblem(e: unknown, password = ""): string {
+  const err = e as { code?: string; responseCode?: number; response?: string; message?: string };
+  let detail = String(err?.response || err?.message || e).replace(/\s+/g, " ").slice(0, 240);
+  if (password) detail = detail.replaceAll(password, "***");
+  if (err?.code === "EAUTH" || err?.responseCode === 535) return `The email server refused the user name or password: ${detail}`;
+  if (err?.code === "ETIMEDOUT" || err?.code === "ECONNECTION" || err?.code === "ESOCKET" || err?.code === "EDNS" || err?.code === "ECONNREFUSED" || err?.code === "ENOTFOUND")
+    return `The email server could not be reached; check its name, port and security setting (465 goes with SSL/TLS, 587 with STARTTLS): ${detail}`;
+  if (err?.code === "ETLS") return `The email server and the security setting do not match (465 goes with SSL/TLS, 587 with STARTTLS): ${detail}`;
+  return `The email was not sent: ${detail}`;
+}
+
 export const realMail: MailService = {
   async send(to, subject, text) {
-    if (!config.smtpUrl || !to) return;
-    await mailer()({ smtpUrl: config.smtpUrl, from: config.mailFrom, to, subject, text });
+    const setup = await mailSetup();
+    if (!setup || !to) return;
+    try {
+      await mailer()({ ...(setup.smtp ? { smtp: setup.smtp } : { smtpUrl: setup.smtpUrl! }), from: setup.from, to, subject, text });
+    } catch (e) {
+      throw new PlainError(mailProblem(e, setup.smtp?.password));
+    }
   },
   async test(to) {
-    if (!config.smtpUrl) throw new PlainError("Email sending is not set up on the host (SMTP_URL).");
+    const setup = await mailSetup();
+    if (!setup) throw new PlainError("Email sending is not set up. Fill in the email server in Settings (Email server), save, and test again.");
     if (!to) throw new PlainError("Enter an alert email address first.");
     await realMail.send(to, "Daily AI News: test email", "Alerts from your daily AI news video app will arrive like this.");
-    return `A test email was sent to ${to}.`;
+    return `A test email was sent to ${to} through ${setup.via}, from ${setup.from}.`;
   },
 };
 
