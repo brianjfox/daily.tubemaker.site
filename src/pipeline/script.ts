@@ -3,6 +3,7 @@ import type { Story, StoryPart } from "../types";
 import type { WriterService } from "../services/types";
 import { DEFAULT_PROMPT } from "../shows/defaultPrompt";
 import { tokens } from "./dedupe";
+import { DEFAULT_MAX_SENTENCES, DEFAULT_MIN_SENTENCES } from "./compose";
 
 /** HeyGen accepts at most 5,000 characters of script per scene; keep a margin. */
 export const MAX_CHARS = 4800;
@@ -25,8 +26,20 @@ export function budget(wpm: number, storyCount: number, fixedWords = 0) {
   return { minWords, maxWords, targetWords, maxStories };
 }
 
-/** The fewest sentences a story's spoken words may have. */
-export const MIN_SENTENCES = 4;
+/** How many sentences a story's spoken words may have. */
+export type SentenceRange = { min: number; max: number };
+
+/**
+ * The range in force for an episode: the show's setting (3 to 6 unless changed). With very few
+ * stories the maximum would keep the video under a minute, so it is raised to what the fewest
+ * allowed words need, at about 18 words a sentence.
+ */
+export function sentenceRange(set: { minSentences?: number; maxSentences?: number } | undefined, stories: number, minWords: number): SentenceRange {
+  const min = set?.minSentences ?? DEFAULT_MIN_SENTENCES;
+  const asked = Math.max(min, set?.maxSentences ?? DEFAULT_MAX_SENTENCES);
+  const needed = Math.ceil((minWords * 1.1) / (Math.max(1, stories) * 18));
+  return { min, max: Math.max(asked, needed) };
+}
 
 const ABBREVIATION = /(?:^|[\s("“])(?:mr|mrs|ms|dr|prof|sen|rep|gov|gen|col|lt|sgt|st|jr|sr|inc|ltd|corp|co|vs|etc|no|approx|est|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|[a-z](?:\.[a-z])*)\.$/i;
 
@@ -35,22 +48,27 @@ const ABBREVIATION = /(?:^|[\s("“])(?:mr|mrs|ms|dr|prof|sen|rep|gov|gen|col|lt
  * abbreviation or initials ("Dr.", "Inc.", "U.S.") or inside a web name does not end a sentence;
  * words left after the last full stop count as one more.
  */
-export function countSentences(text: string): number {
-  const t = spokenText(text).replace(/\s+/g, " ").trim();
-  if (!t) return 0;
-  let n = 0;
+export const countSentences = (text: string): number => splitSentences(spokenText(text)).length;
+
+/** The sentences of a text, by the same rules as countSentences. */
+export function splitSentences(text: string): string[] {
+  const t = text.replace(/\s+/g, " ").trim();
+  const out: string[] = [];
+  if (!t) return out;
   let from = 0;
-  const end = /[.!?]+["'”’)\]]*(?=\s|$)/g;
+  const end = /[.!?]+["'”’)\]*_]*(?=\s|$)/g;
   for (let m = end.exec(t); m; m = end.exec(t)) {
-    const upTo = t.slice(from, m.index + m[0].length);
-    const last = m.index + m[0].length >= t.length;
+    const stop = m.index + m[0].length;
     // "Dr. Smith", "U.S. regulators": not an end unless the text stops here.
-    if (!last && m[0].startsWith(".") && !m[0].startsWith("..") && ABBREVIATION.test(t.slice(0, m.index + 1))) continue;
-    if (/[\p{L}\p{N}]/u.test(upTo)) n++;
-    from = m.index + m[0].length;
+    if (stop < t.length && m[0].startsWith(".") && !m[0].startsWith("..") && ABBREVIATION.test(t.slice(0, m.index + 1))) continue;
+    const s = t.slice(from, stop).trim();
+    if (/[\p{L}\p{N}]/u.test(s)) out.push(s);
+    else if (out.length) out[out.length - 1] += s;
+    from = stop;
   }
-  if (/[\p{L}\p{N}]/u.test(t.slice(from))) n++;
-  return n;
+  const rest = t.slice(from).trim();
+  if (/[\p{L}\p{N}]/u.test(rest)) out.push(rest);
+  return out;
 }
 
 const sentencesOf = (text: string) => (text.match(/[^.!?]+[.!?]+["')]*\s*/g) || [text]).map((s) => s.trim()).filter(Boolean);
@@ -478,7 +496,17 @@ export function trimParts(parts: StoryPart[], maxWords: number): StoryPart[] {
   return parts.map((p, i) => ({ ...p, text: sents[i]!.join(" ") }));
 }
 
-export type Messages = { signOn: string; signOff: string; /** The show's subject prompt. */ prompt?: string; /** The show's whole template ("" the default). */ template?: string };
+export type Messages = {
+  signOn: string;
+  signOff: string;
+  /** The show's subject prompt. */
+  prompt?: string;
+  /** The show's whole template ("" the default). */
+  template?: string;
+  /** The show's sentences per story (3 to 6 when not given). */
+  minSentences?: number;
+  maxSentences?: number;
+};
 
 export type Budget = ReturnType<typeof budget>;
 export type Written = { parts: StoryPart[]; script: string; words: number; rewrites: number; /** Something the owner should know about the finished script, in plain words. */ note?: string };
@@ -492,20 +520,42 @@ export type DraftState = {
   feedback?: string;
   last?: StoryPart[];
   got?: StoryPart[];
-  /** Stories asked for again because they had too few sentences, as first written: kept when the new answer leaves one out. */
+  /** Stories asked for again because they had too few or too many sentences, as first written: kept when the new answer leaves one out. */
   thin?: StoryPart[];
 };
 
-const tooThin = (parts: StoryPart[]) => parts.filter((p) => countSentences(p.text) < MIN_SENTENCES);
-const thinList = (stories: Story[], thin: StoryPart[]) =>
-  thin.map((p) => `story ${stories.findIndex((s) => s.id === p.storyId) + 1} ("${p.headline}") has ${countSentences(p.text)}`).join(", ");
-/** Said on the episode page when the last draft still has a story under the minimum; the story is kept as written. */
-const thinNote = (stories: Story[], parts: StoryPart[]) => {
-  const thin = tooThin(parts);
-  return thin.length
-    ? `Every story should have at least ${MIN_SENTENCES} sentences, but after ${MAX_DRAFTS} tries ${thinList(stories, thin)}. ${thin.length === 1 ? "It was" : "They were"} kept as written rather than left out or padded with facts that are not in the news.`
-    : undefined;
+/** How many sentences a story is short of the minimum or over the maximum; 0 inside the range. */
+const offBy = (p: StoryPart, r: SentenceRange) => {
+  const n = countSentences(p.text);
+  return n < r.min ? r.min - n : n > r.max ? n - r.max : 0;
 };
+const sentenceList = (stories: Story[], parts: StoryPart[]) =>
+  parts.map((p) => `story ${stories.findIndex((s) => s.id === p.storyId) + 1} ("${p.headline}") has ${countSentences(p.text)}`).join(", ");
+const rangeWords = (r: SentenceRange) => (r.min === r.max ? `${r.min}` : `${r.min} to ${r.max}`);
+
+/**
+ * After the last try: a story over the maximum is cut to its first sentences, as long as the script
+ * stays long enough for a one-minute video; one under the minimum is kept as written. Returns the
+ * parts and what to tell the owner.
+ */
+function settleSentences(stories: Story[], parts: StoryPart[], r: SentenceRange, minWords: number): { parts: StoryPart[]; note?: string } {
+  const notes: string[] = [];
+  const long = parts.filter((p) => countSentences(p.text) > r.max);
+  if (long.length) {
+    const cut = parts.map((p) => (long.includes(p) ? { ...p, text: splitSentences(p.text).slice(0, r.max).join(" ") } : p));
+    const names = long.map((p) => `story ${stories.findIndex((s) => s.id === p.storyId) + 1}`).join(", ");
+    if (partWords(cut) >= minWords) {
+      parts = cut;
+      notes.push(`After ${MAX_DRAFTS} tries ${sentenceList(stories, long)} sentences, more than the ${r.max} allowed, so ${names} ${long.length === 1 ? "was" : "were"} cut to the first ${r.max}.`);
+    } else notes.push(`After ${MAX_DRAFTS} tries ${sentenceList(stories, long)} sentences, more than the ${r.max} allowed. ${long.length === 1 ? "It was" : "They were"} kept as written, because cutting would leave the video under a minute.`);
+  }
+  const thin = parts.filter((p) => countSentences(p.text) < r.min);
+  if (thin.length)
+    notes.push(
+      `Every story should have at least ${r.min} sentences, but after ${MAX_DRAFTS} tries ${sentenceList(stories, thin)}. ${thin.length === 1 ? "It was" : "They were"} kept as written rather than left out or padded with facts that are not in the news.`,
+    );
+  return { parts, ...(notes.length ? { note: notes.join(" ") } : {}) };
+}
 
 const inOrder = (stories: Story[], parts: StoryPart[]) =>
   stories.flatMap((s) => {
@@ -548,17 +598,18 @@ export function takeDraft(
   fixed: number,
   state: DraftState,
   draft: number,
-  messages: { signOn?: string; signOff?: string } = {},
+  messages: { signOn?: string; signOff?: string; sentences?: SentenceRange } = {},
 ): Judged {
+  const range = messages.sentences ?? sentenceRange(undefined, stories.length, b.minWords);
   const asked = nextAsk(stories, b, state.got).stories;
   const r = readParts(text, asked, messages);
   const { discarded } = r;
-  // A story asked for again for having too few sentences keeps its first words when the new answer
-  // leaves it out, or comes back with even fewer sentences (an apology, say, in place of the story).
+  // A story asked for again for its number of sentences keeps its first words when the new answer
+  // leaves it out, or comes back further from the range (an apology, say, in place of the story).
   const before = state.thin ?? [];
   const better = r.parts.filter((p) => {
     const was = before.find((t) => t.storyId === p.storyId);
-    return !was || countSentences(p.text) >= countSentences(was.text);
+    return !was || offBy(p, range) <= offBy(was, range);
   });
   const fresh = inOrder(stories, [...(state.got ?? []), ...better]);
   const merged = inOrder(stories, [...fresh, ...before.filter((t) => !fresh.some((p) => p.storyId === t.storyId))]);
@@ -576,36 +627,42 @@ export function takeDraft(
       },
     };
   }
-  // Every story has at least MIN_SENTENCES sentences: only the stories that fall short are asked for again.
-  const thin = tooThin(merged);
-  if (thin.length && !lastDraft) {
-    const keep = merged.filter((p) => !thin.includes(p));
+  // Every story has the show's number of sentences. When the length as a whole is right, only the
+  // stories outside the range are asked for again; when it is not, everything is written again (below).
+  const wrong = merged.filter((p) => offBy(p, range) > 0);
+  const total = partWords(merged);
+  const lengthOk = total >= b.minWords && total <= b.maxWords && !merged.some((p) => p.text.length > MAX_CHARS);
+  if (wrong.length && lengthOk && !lastDraft) {
+    const keep = merged.filter((p) => !wrong.includes(p));
+    const some = wrong.length === 1 ? "that story" : "those stories";
     return {
       discarded,
       again: {
         feedback:
-          `Every story must have at least ${MIN_SENTENCES} full sentences, but ${thinList(stories, thin)}. Write ${thin.length === 1 ? "that story" : "those stories"} again with at least ${MIN_SENTENCES} sentences each, ` +
-          "saying more about what the news material gives (what happened, who is involved, the details and why it matters) without inventing facts.",
+          `Every story must have ${rangeWords(range)} full sentences, but ${sentenceList(stories, wrong)}. Write ${some} again with ${rangeWords(range)} sentences each. ` +
+          "For one that is too short, say more about what the news material gives (what happened, who is involved, the details and why it matters) without inventing facts; for one that is too long, keep the most important points.",
         got: keep.length ? keep : undefined,
-        thin,
+        thin: wrong,
         last: state.last,
       },
     };
   }
-  const note = thinNote(stories, merged);
-  const withNote = (w: Written): Written => (note ? { ...w, note } : w);
-  const words = partWords(merged);
-  const tooLong = merged.some((p) => p.text.length > MAX_CHARS);
-  if (words >= b.minWords && words <= b.maxWords && !tooLong) return { done: withNote(doneWith(merged, fixed, draft)), discarded };
-  if (lastDraft) return { done: withNote(finishDrafts(merged, undefined, b, fixed)), discarded };
+  const settled = lastDraft ? settleSentences(stories, merged, range, b.minWords) : { parts: merged };
+  const final = settled.parts;
+  const withNote = (w: Written): Written => (settled.note ? { ...w, note: settled.note } : w);
+  const words = partWords(final);
+  const tooLong = final.some((p) => p.text.length > MAX_CHARS);
+  if (words >= b.minWords && words <= b.maxWords && !tooLong) return { done: withNote(doneWith(final, fixed, draft)), discarded };
+  if (lastDraft) return { done: withNote(finishDrafts(final, undefined, b, fixed)), discarded };
   return {
     discarded,
     again: {
       last: merged,
       feedback:
-        words < b.minWords
+        (words < b.minWords
           ? `It had ${words} spoken words; it must have at least ${b.minWords}. Go into more depth on the same stories without inventing facts.`
-          : `It had ${words} spoken words; it must have at most ${b.maxWords} words, and no block over ${MAX_CHARS} characters.`,
+          : `It had ${words} spoken words; it must have at most ${b.maxWords} words, and no block over ${MAX_CHARS} characters.`) +
+        (wrong.length ? ` Also, every story must have ${rangeWords(range)} full sentences, but ${sentenceList(stories, wrong)}.` : ""),
     },
   };
 }
@@ -644,10 +701,11 @@ export async function writeScript(
   const b = budget(wpm, stories.length, fixed);
   let state: DraftState = {};
   const discarded: string[] = [];
+  const sentences = sentenceRange(messages, stories.length, b.minWords);
   for (let draft = 0; draft < MAX_DRAFTS; draft++) {
     const ask = nextAsk(stories, b, state.got);
-    const text = await writer.write({ prompt, template: messages.template ?? "", stories: ask.stories, date, ...ask.budget, signOn: messages.signOn, signOff: messages.signOff, feedback: state.feedback });
-    const j = takeDraft(text, stories, b, fixed, state, draft, messages);
+    const text = await writer.write({ prompt, template: messages.template ?? "", stories: ask.stories, date, ...ask.budget, minSentences: sentences.min, maxSentences: sentences.max, signOn: messages.signOn, signOff: messages.signOff, feedback: state.feedback });
+    const j = takeDraft(text, stories, b, fixed, state, draft, { signOn: messages.signOn, signOff: messages.signOff, sentences });
     discarded.push(...j.discarded);
     if ("done" in j) return { ...j.done, ...(discarded.length ? { discarded } : {}) };
     if ("short" in j) {

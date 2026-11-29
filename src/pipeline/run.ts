@@ -4,7 +4,7 @@ import { services } from "../services";
 import { store } from "../store";
 import { ACTIVE, STATUS_LABEL, summarize, type Picture, type Run, type Status, type Step, type Story, type WriteAttempt } from "../types";
 import { dedupe, rank } from "./dedupe";
-import { answerSnippet, budget, countWords, finishDrafts, MAX_DRAFTS, nextAsk, takeDraft, MAX_SECONDS, MIN_SECONDS, splitBlocks, joinParts, spokenText, type Written } from "./script";
+import { answerSnippet, budget, countWords, finishDrafts, MAX_DRAFTS, nextAsk, sentenceRange, takeDraft, MAX_SECONDS, MIN_SECONDS, splitBlocks, joinParts, spokenText, type Written } from "./script";
 import type { FeedItem, PriceSeries } from "../services/types";
 import { loadBackground } from "../video/background";
 import { graphicFor, HostCutOff, pictureFaults, scenePng, type GraphicInput } from "../video/pictures";
@@ -521,13 +521,15 @@ const STEP_FNS: Record<Step, StepFn> = {
     w.attempts.push(attempt);
     w.nextAt = undefined;
     const ask = nextAsk(run.chosen!, b, w.got);
+    // The show's sentences per story, as the run's copy of the show has them.
+    const sentences = sentenceRange(sh, run.chosen!.length, b.minWords);
     const only = ask.stories.length < run.chosen!.length ? ` for the ${ask.stories.length} missing ${ask.stories.length === 1 ? "story" : "stories"}` : "";
     touch(run, `Writing: attempt ${attempt.n}, started at ${at(now)}${drafts ? ` (rewrite ${drafts} of ${MAX_DRAFTS - 1}${only})` : ""}`);
     await store.saveRun(run);
     const started = Date.now();
     let text: string;
     try {
-      text = await services().writer.write({ prompt: sh.prompt, template: sh.template ?? "", stories: ask.stories, date: prettyDate(run.date), ...ask.budget, signOn: sh.signOn, signOff: sh.signOff, feedback: w.feedback });
+      text = await services().writer.write({ prompt: sh.prompt, template: sh.template ?? "", stories: ask.stories, date: prettyDate(run.date), ...ask.budget, minSentences: sentences.min, maxSentences: sentences.max, signOn: sh.signOn, signOff: sh.signOff, feedback: w.feedback });
     } catch (e) {
       const we = e instanceof WriterError ? e : undefined;
       attempt.outcome = "failed";
@@ -547,7 +549,7 @@ const STEP_FNS: Record<Step, StepFn> = {
     }
     attempt.endedAt = clock.now().toISOString();
     attempt.ms = Date.now() - started;
-    const j = takeDraft(text, run.chosen!, b, fixed, { feedback: w.feedback, last: w.last, got: w.got, thin: w.thin }, drafts, { signOn: sh.signOn, signOff: sh.signOff });
+    const j = takeDraft(text, run.chosen!, b, fixed, { feedback: w.feedback, last: w.last, got: w.got, thin: w.thin }, drafts, { signOn: sh.signOn, signOff: sh.signOff, sentences });
     // Text that was not story content never reaches the script; it is listed on the episode page.
     if (j.discarded.length) {
       attempt.discarded = j.discarded;

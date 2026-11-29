@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BackgroundSchema, fixMovedFeeds, MESSAGE_MAX, SourceSchema, type Background, type Settings, type Source } from "./types";
-import { normalTemplate } from "./pipeline/compose";
+import { DEFAULT_MAX_SENTENCES, DEFAULT_MIN_SENTENCES, normalTemplate } from "./pipeline/compose";
 import { cleanSymbols, DEFAULT_TICKER_SYMBOLS } from "./ticker/build";
 export { DEFAULT_SHOW_ID, DEFAULT_SHOW_NAME } from "./types";
 
@@ -11,6 +11,9 @@ export const MIN_STORIES_MAX = 7;
 /** The share of an episode's stories that get a stock video clip (or a photo) when a show does not say. */
 export const DEFAULT_FOOTAGE_PERCENT = 60;
 const FOOTAGE_MSG = "The share of stories with a video clip must be a whole number from 0 to 100";
+/** The limits of the two sentence settings. */
+export const SENTENCES_LIMIT = 12;
+const SENTENCES_MSG = (what: string) => `The ${what} number of sentences per story must be a whole number from 1 to ${SENTENCES_LIMIT}`;
 const MIN_STORIES_MSG = `The minimum number of stories must be a whole number from 1 to ${MIN_STORIES_MAX}`;
 
 export const SearchTermSchema = z.object({ text: z.string().trim().min(1).max(200), enabled: z.boolean().default(true) });
@@ -55,6 +58,9 @@ export const ShowFieldsSchema = z.object({
   charts: z.boolean().default(false),
   /** The fewest stories an episode is made with; fewer found, even with fill-ins, and the episode waits for the owner. */
   minStories: z.coerce.number().int(MIN_STORIES_MSG).min(1, MIN_STORIES_MSG).max(MIN_STORIES_MAX, MIN_STORIES_MSG).default(4),
+  /** Each story is written in at least minSentences and at most maxSentences sentences (the maximum is never under the minimum). */
+  minSentences: z.coerce.number().int(SENTENCES_MSG("minimum")).min(1, SENTENCES_MSG("minimum")).max(SENTENCES_LIMIT, SENTENCES_MSG("minimum")).default(DEFAULT_MIN_SENTENCES),
+  maxSentences: z.coerce.number().int(SENTENCES_MSG("maximum")).min(1, SENTENCES_MSG("maximum")).max(SENTENCES_LIMIT, SENTENCES_MSG("maximum")).default(DEFAULT_MAX_SENTENCES),
   /** About this share of an episode's stories, in percent, get a stock video clip (or a photo in the graphic box); 0 turns it off. */
   footagePercent: z.coerce.number().int(FOOTAGE_MSG).min(0, FOOTAGE_MSG).max(100, FOOTAGE_MSG).default(DEFAULT_FOOTAGE_PERCENT),
   /** Stock symbols whose prices scroll in the ticker between the headlines (FR-56); may be empty. */
@@ -109,6 +115,9 @@ export type ShowSnapshot = {
   minStories?: number;
   /** The ticker's stock symbols; runs started before the ticker existed: the default list. */
   tickerSymbols?: string[];
+  /** How many sentences each story may have; runs started before these settings existed: 3 to 6. */
+  minSentences?: number;
+  maxSentences?: number;
   /** The share of stories that get a stock video clip or photo, in percent; runs started before this existed: none. */
   footagePercent?: number;
   takenAt: string;

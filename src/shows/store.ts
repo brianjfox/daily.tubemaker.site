@@ -92,6 +92,8 @@ function fieldName(path: PropertyKey[]): string {
     engine: "Engine",
     minStories: "Minimum number of stories",
     footagePercent: "Stories with a video clip",
+    minSentences: "Minimum sentences per story",
+    maxSentences: "Maximum sentences per story",
   };
   return names[String(path[0])] ?? String(path[0] ?? "show");
 }
@@ -104,6 +106,8 @@ export function parseFields(input: unknown): ShowFields {
     const msg = first.message.startsWith("The ") ? first.message : `${fieldName(first.path)}: ${first.message}`;
     throw new ActionError(`Could not save: ${msg}.`, 400);
   }
+  if (r.data.maxSentences < r.data.minSentences)
+    throw new ActionError(`Could not save: the maximum sentences per story (${r.data.maxSentences}) cannot be less than the minimum (${r.data.minSentences}).`, 400);
   if (r.data.template) {
     const { problems } = checkTemplate(r.data.template);
     if (problems.length)
@@ -279,6 +283,8 @@ export function snapshotOf(show: Show, s: Settings): ShowSnapshot {
     minStories: show.minStories,
     tickerSymbols: show.tickerSymbols,
     footagePercent: show.footagePercent,
+    minSentences: show.minSentences,
+    maxSentences: show.maxSentences,
     takenAt: now(),
   };
 }

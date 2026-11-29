@@ -19,6 +19,8 @@ these is refused when saving:
 - `{minimum words}`: the fewest spoken words allowed, worked out from the voice's speaking pace and the sign-on and sign-off length
 - `{maximum words}`: the most spoken words allowed, by the same sum
 - `{target words}`: the length to aim for, set by how many stories there are
+- `{minimum sentences}`: the fewest sentences a story may have, from the show's Minimum sentences per story setting
+- `{maximum sentences}`: the most sentences a story may have, from the show's Maximum sentences per story setting
 - `{retry note}`: empty on a first try; on a second or third try, a line saying what was wrong with the last draft, for example too few words
 - `{story ages}`: how old the stories are: "All stories are from the last 24 hours.", or which stories are older (picked to reach the show's minimum number of stories) with a reminder to speak of them as earlier news, never as today's
 
@@ -50,7 +52,7 @@ It saves, with a plain warning, a text that leaves out:
 
 - The app says your sign-on and sign-off itself, word for word, around the writer's script.
 - The app checks the 1 to 5 minute length itself and asks for a rewrite, up to 3 tries in all, shortening the last one if it is still too long.
-- The app checks that every story has at least 4 sentences and asks for a story that falls short to be written again, also when your text leaves the rule out. A story still short after 3 tries is kept as written, with a note on the episode page, rather than left out or padded.
+- The app checks that every story has the show's number of sentences (Minimum and Maximum sentences per story, 3 and 6 unless changed) and asks for a story outside it to be written again, also when your text leaves the rule out. After 3 tries a story still too long is cut to its first sentences, and one still too short is kept as written, with a note on the episode page, rather than left out or padded.
 - The app takes markdown and --- separator lines out of every word sent to HeyGen.
 - The app keeps only the writer's story blocks (a HEADLINE: line and spoken words, matched to a real story) and throws away everything else: text before the first block or after the last, notes, caveats, apologies or remarks about the stories, their selection or the show's subject, and any goodbye or sign-off the writer adds. What was thrown away is listed, folded away, on the episode page.
 - The app adds the AI-generated label and every source link to the YouTube description.
@@ -72,7 +74,7 @@ FIXED RULES FROM THE APP. These always apply and override anything above that di
 HEADLINE: a short on-screen headline for the story, at most 60 characters
 TICKER: the stock ticker of the publicly listed company the story is about, ONLY when the story is about that company's finances (results, share price, a deal or a market reaction) and the ticker or company is named in the story; otherwise NONE
 then the spoken words for that story. Its first sentence introduces the story while the host looks at the camera.
-- Each story's spoken words are at least 4 full sentences. Say more about what the news material gives (what happened, who is involved, the details and why it matters) rather than adding anything that is not there.
+- Each story's spoken words are {minimum sentences} to {maximum sentences} full sentences: no fewer than {minimum sentences} and no more than {maximum sentences}. To reach the minimum, say more about what the news material gives (what happened, who is involved, the details and why it matters) rather than adding anything that is not there.
 - Use ONLY facts stated in the news material. Do not add numbers, names, quotes or claims that are not there. Invent nothing.
 - Name the outlet that reported each story.
 - The video already opens with the host saying "{sign-on}" and closes with "{sign-off}". The app adds both word for word. Do NOT write any greeting, welcome, introduction of the host, goodbye or sign-off of your own.

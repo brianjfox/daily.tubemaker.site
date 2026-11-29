@@ -5,7 +5,8 @@ import type { WriterService } from "../src/services/types";
 import type { Story } from "../src/types";
 
 const story = (i: number): Story => ({ id: `s${i}`, title: `Story ${i}`, summary: "x", publishedAt: new Date().toISOString(), sources: [] });
-const words = (n: number) => Array.from({ length: n }, () => "word.").join(" ");
+/** n words in sentences of 45, so a one-story script of a few hundred words stays inside the sentences allowed for one story. */
+const words = (n: number) => Array.from({ length: n }, (_, i) => ((i + 1) % 45 === 0 || i === n - 1 ? "word." : "word")).join(" ");
 
 function scripted(lengths: number[]): WriterService & { calls: number; feedback: (string | undefined)[] } {
   const w = {

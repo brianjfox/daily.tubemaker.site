@@ -18,6 +18,9 @@ export type WriteRequest = {
   minWords: number;
   maxWords: number;
   targetWords: number;
+  /** How many sentences each story may have (the show's setting; 3 to 6 when not given). */
+  minSentences?: number;
+  maxSentences?: number;
   /** The owner's fixed opening and closing, spoken around the script; the writer must not add its own. */
   signOn: string;
   signOff: string;
