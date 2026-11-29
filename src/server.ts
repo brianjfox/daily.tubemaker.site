@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { createApp } from "./app";
 import { config, log } from "./config";
+import { mailSetup } from "./services/real";
 import { passwordSource, removeLegacyPasswordFile } from "./dashboard-password";
 import { loadSavedAddress, serveHttps } from "./ops/https";
 import { setHttpsHandler } from "./ops/tls";
@@ -89,7 +90,7 @@ try {
   await seedTrial();
   if (config.production) {
     if (!config.publicUrl) log.info("Note: no DOMAIN or PUBLIC_URL set, so the dashboard is served over plain HTTP and YouTube sign-in uses this server's own address.");
-    if (!config.smtpUrl) log.info("Note: SMTP_URL is not set, so warning emails are not sent; they still show on the dashboard.");
+    if (!(await mailSetup())) log.info("Note: no email server is set (Settings, Email server), so warning emails are not sent; they still show on the dashboard.");
     if (!process.env.SPACES_BUCKET) log.info("Note: no storage space set up (SPACES_BUCKET ...), so nightly backups are off.");
   }
   // ffmpeg puts the videos together; without it, episodes fall back to HeyGen's own background. When it

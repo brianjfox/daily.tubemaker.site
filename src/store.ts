@@ -190,7 +190,8 @@ class Store {
     try {
       const all = await this.secrets();
       const endings: Partial<Record<SecretName, string>> = {};
-      for (const n of SECRET_NAMES) if (all[n]) endings[n] = keyEnding(all[n]!);
+      // No part of a password is shown, not even its last characters.
+      for (const n of SECRET_NAMES) if (all[n]) endings[n] = n === "smtpPassword" ? "" : keyEnding(all[n]!);
       return { endings };
     } catch (e) {
       return { endings: {}, problem: (e as Error).message };
@@ -211,7 +212,8 @@ class Store {
         changes.push([k, null]);
         continue;
       }
-      const v = cleanKey(String(raw));
+      // A password is kept exactly as typed (it may hold spaces or quotes); pasted keys are cleaned.
+      const v = k === "smtpPassword" ? String(raw).trim() : cleanKey(String(raw));
       if (!v || isMasked(v)) continue;
       if (config.password && v === config.password) {
         result.ignored.push(k as SecretName);
@@ -280,6 +282,7 @@ export const SECRET_NAMES = [
   "priceApiKey",
   "pexelsKey",
   "pixabayKey",
+  "smtpPassword",
 ] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
 

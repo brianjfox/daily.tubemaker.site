@@ -731,6 +731,8 @@ export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run;
 export type SettingsView = {
   settings: Settings;
   secrets: Record<string, boolean>;
+  /** The server was started with an SMTP_URL, used while no email server is entered here. */
+  smtpFromHost?: boolean;
   /** The last four characters of each saved key ("" for a short one); never the key itself. */
   secretEndings?: Partial<Record<string, string>>;
   /** Why the saved keys cannot be read, when they cannot. */
@@ -860,6 +862,41 @@ export function SettingsPage(v: SettingsView) {
             <label for="alertEmail">Alert email</label>
             <input id="alertEmail" name="alertEmail" type="email" value={s.alertEmail} />
             <p class="hint">Gets an email when a run fails, needs attention, or waits for approval.</p>
+          </section>
+          <section class="card" aria-labelledby="h-mail" id="email-server">
+            <h2 id="h-mail">Email server</h2>
+            <p class="hint">
+              The app sends its alert emails through this server (SMTP), with the sign-in your email provider gives you for sending mail from an app. Many providers need
+              an "app password" made for this, not your normal password. Leave the server empty to send no email{v.smtpFromHost ? " other than through the SMTP_URL the server was started with" : ""}.
+            </p>
+            <label for="smtpHost">Server</label>
+            <input id="smtpHost" name="smtpHost" type="text" value={s.smtpHost} placeholder="smtp.example.com" autocomplete="off" data-testid="smtp-host" />
+            <div class="row">
+              <div>
+                <label for="smtpPort">Port</label>
+                <input id="smtpPort" name="smtpPort" type="number" min="1" max="65535" step="1" value={String(s.smtpPort)} style="max-width:8em" />
+              </div>
+              <div>
+                <label for="smtpSecurity">Security</label>
+                <select id="smtpSecurity" name="smtpSecurity">
+                  <option value="starttls" selected={s.smtpSecurity === "starttls"}>
+                    STARTTLS (usually port 587)
+                  </option>
+                  <option value="tls" selected={s.smtpSecurity === "tls"}>
+                    SSL/TLS (usually port 465)
+                  </option>
+                  <option value="none" selected={s.smtpSecurity === "none"}>
+                    None, not encrypted (port 25)
+                  </option>
+                </select>
+              </div>
+            </div>
+            <label for="smtpUser">User name</label>
+            <input id="smtpUser" name="smtpUser" type="text" value={s.smtpUser} placeholder="you@example.com" autocomplete="off" />
+            <SecretField name="smtpPassword" label="Password" ending={undefined} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.smtpPassword ?? false} hint="Stored encrypted and never shown again. Leave empty to keep the saved one." />
+            <label for="mailFrom">From</label>
+            <input id="mailFrom" name="mailFrom" type="text" value={s.mailFrom} placeholder="Daily AI News <you@example.com>" autocomplete="off" />
+            <p class="hint">Who the emails come from. Most servers only accept an address that belongs to the user name; empty uses the user name. Save, then press Test email below.</p>
           </section>
           <section class="card" aria-labelledby="h-video">
             <h2 id="h-video">Presenter and video</h2>

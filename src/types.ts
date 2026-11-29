@@ -87,6 +87,17 @@ export const SettingsSchema = z.object({
   /** Size of the finished video (NFR-14): 1080p unless the render-time test says it is too slow. */
   videoSize: z.enum(["1080p", "720p"]).default("1080p"),
   /** Clean-up (FR-66): working clips go this many days after posting, finished videos after keepFinalDays. */
+  /**
+   * The email server alert emails are sent through (Settings, Email server). An empty server name
+   * means the SMTP_URL the server was started with, if any. The password is kept with the other keys.
+   */
+  smtpHost: z.string().trim().max(255).regex(/^[^\s/@:]*$/, "The email server is a name such as smtp.example.com, without smtp:// or a port").default(""),
+  smtpPort: z.number().int().min(1, "The email server's port must be from 1 to 65535").max(65535, "The email server's port must be from 1 to 65535").default(587),
+  /** starttls: plain at first, then encrypted (port 587); tls: encrypted from the start (port 465); none: never encrypted. */
+  smtpSecurity: z.enum(["starttls", "tls", "none"]).default("starttls"),
+  smtpUser: z.string().trim().max(255).default(""),
+  /** Who alert emails come from: "Name <address>" or an address; empty uses MAIL_FROM or the user name. */
+  mailFrom: z.string().trim().max(255).default(""),
   keepClipsDays: z.number().int().min(0).max(365).default(7),
   keepFinalDays: z.number().int().min(0).max(3650).default(30),
 });

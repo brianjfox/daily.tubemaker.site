@@ -67,6 +67,7 @@ const SECRET_LABELS: Record<SecretName, string> = {
   priceApiKey: "stock-price key",
   pexelsKey: "Pexels key",
   pixabayKey: "Pixabay key",
+  smtpPassword: "email server password",
 };
 /** Why a filled-in field was not saved: browsers fill the dashboard password into password fields. */
 const ignoredNote = (names: SecretName[]) =>
@@ -544,6 +545,7 @@ export function createApp() {
         secrets={flags}
         secretEndings={info.endings}
         secretsProblem={info.problem}
+        smtpFromHost={Boolean(config.smtpUrl)}
         cpuLimit={(await store.state()).cpuLimit ?? undefined}
         avatars={avatars}
         voices={voices}
@@ -578,6 +580,10 @@ export function createApp() {
         timeoutMinutes: Number(str("timeoutMinutes")),
         ...(b.videoSize !== undefined ? { videoSize: str("videoSize") } : {}),
         alertEmail: str("alertEmail"),
+        // The email server (a form without these fields leaves it as it is).
+        ...(b.smtpHost !== undefined
+          ? { smtpHost: str("smtpHost"), smtpPort: Number(str("smtpPort") || 587), smtpSecurity: str("smtpSecurity") || "starttls", smtpUser: str("smtpUser"), mailFrom: str("mailFrom") }
+          : {}),
         // Spoken word for word: only the ends are trimmed (on save) and the browser's line endings made plain.
         ...(b.signOn !== undefined ? { signOn: String(b.signOn).replace(/\r\n/g, "\n") } : {}),
         ...(b.signOff !== undefined ? { signOff: String(b.signOff).replace(/\r\n/g, "\n") } : {}),
@@ -585,7 +591,7 @@ export function createApp() {
       });
       // A field left blank keeps the saved key.
       const patch: Partial<Record<SecretName, string>> = {};
-      for (const n of ["heygenKey", "anthropicKey", "newsApiKey", "googleClientId", "googleClientSecret", "priceApiKey", "pexelsKey", "pixabayKey"] as const) if (str(n)) patch[n] = str(n);
+      for (const n of ["heygenKey", "anthropicKey", "newsApiKey", "googleClientId", "googleClientSecret", "priceApiKey", "pexelsKey", "pixabayKey", "smtpPassword"] as const) if (str(n)) patch[n] = str(n);
       const { ignored } = await store.saveSecrets(patch);
       return back(c, "/settings", `Settings saved. They apply from the next run.${ignoredNote(ignored)}`);
     } catch (e) {
