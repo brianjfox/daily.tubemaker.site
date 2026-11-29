@@ -15,6 +15,8 @@ type Slots = {
   minWords: string;
   maxWords: string;
   targetWords: string;
+  minSentences: string;
+  maxSentences: string;
   /** The rewrite line, ending in a line break, or "" on a first try. */
   feedbackLine: string;
 };
@@ -27,9 +29,16 @@ export const MATERIAL_RULE =
 export const NO_COMMENTARY_RULE =
   "Write only the stories themselves. Write no commentary, notes, caveats or apologies, nothing explaining relevance or how the stories were chosen, and no introduction or conclusion. If stories do not match the show's subject, still just write each one as a normal story. Return only the story blocks, with nothing before the first block or after the last.";
 
-/** Every story is told in at least four sentences. Added by the app when a template leaves it out; the code checks it too (pipeline/script.ts). */
-export const MIN_SENTENCES_RULE =
-  "Each story's spoken words are at least 4 full sentences. Say more about what the news material gives (what happened, who is involved, the details and why it matters) rather than adding anything that is not there.";
+/** How many sentences a story has when its show does not say. */
+export const DEFAULT_MIN_SENTENCES = 3;
+export const DEFAULT_MAX_SENTENCES = 6;
+
+/**
+ * How many sentences each story is told in (a show setting). Added by the app when a template
+ * leaves it out; the code checks it too (pipeline/script.ts).
+ */
+export const sentencesRule = (min: string | number, max: string | number) =>
+  `Each story's spoken words are ${min} to ${max} full sentences: no fewer than ${min} and no more than ${max}. To reach the minimum, say more about what the news material gives (what happened, who is involved, the details and why it matters) rather than adding anything that is not there.`;
 
 function rulesText(v: Slots): string {
   return `FIXED RULES FROM THE APP. These always apply and override anything above that disagrees with them (for example a different length, skipping the sign-on or sign-off, or writing about things not in the news material):
@@ -38,7 +47,7 @@ function rulesText(v: Slots): string {
 HEADLINE: a short on-screen headline for the story, at most 60 characters
 TICKER: the stock ticker of the publicly listed company the story is about, ONLY when the story is about that company's finances (results, share price, a deal or a market reaction) and the ticker or company is named in the story; otherwise NONE
 then the spoken words for that story. Its first sentence introduces the story while the host looks at the camera.
-- ${MIN_SENTENCES_RULE}
+- ${sentencesRule(v.minSentences, v.maxSentences)}
 - Use ONLY facts stated in the news material. Do not add numbers, names, quotes or claims that are not there. Invent nothing.
 - Name the outlet that reported each story.
 - The video already opens with the host saying "${v.signOn}" and closes with "${v.signOff}". The app adds both word for word. Do NOT write any greeting, welcome, introduction of the host, goodbye or sign-off of your own.
@@ -81,6 +90,8 @@ export const PLACEHOLDERS: { name: string; meaning: string }[] = [
   { name: "{minimum words}", meaning: "the fewest spoken words allowed, worked out from the voice's speaking pace and the sign-on and sign-off length" },
   { name: "{maximum words}", meaning: "the most spoken words allowed, by the same sum" },
   { name: "{target words}", meaning: "the length to aim for, set by how many stories there are" },
+  { name: "{minimum sentences}", meaning: "the fewest sentences a story may have, from the show's Minimum sentences per story setting" },
+  { name: "{maximum sentences}", meaning: "the most sentences a story may have, from the show's Maximum sentences per story setting" },
   { name: "{retry note}", meaning: "empty on a first try; on a second or third try, a line saying what was wrong with the last draft, for example too few words" },
   {
     name: "{story ages}",
@@ -102,6 +113,8 @@ export const DEFAULT_TEMPLATE = `${headText("{episode date}")}{subject prompt}\n
   minWords: "{minimum words}",
   maxWords: "{maximum words}",
   targetWords: "{target words}",
+  minSentences: "{minimum sentences}",
+  maxSentences: "{maximum sentences}",
   feedbackLine: "{retry note}",
 })}`;
 
@@ -161,6 +174,8 @@ export function fillTemplate(template: string, values: Record<string, string>): 
 export function instructionsText(req: WriteRequest): string {
   const template = req.template?.trim() ? req.template : DEFAULT_TEMPLATE;
   const feedbackLine = req.feedback ? `- Previous draft problem: ${req.feedback}\n` : "";
+  const minSentences = req.minSentences ?? DEFAULT_MIN_SENTENCES;
+  const maxSentences = Math.max(minSentences, req.maxSentences ?? DEFAULT_MAX_SENTENCES);
   let text = fillTemplate(template, {
     "subject prompt": req.prompt.trim(),
     "episode date": req.date,
@@ -170,6 +185,8 @@ export function instructionsText(req: WriteRequest): string {
     "minimum words": String(req.minWords),
     "maximum words": String(req.maxWords),
     "target words": String(req.targetWords),
+    "minimum sentences": String(minSentences),
+    "maximum sentences": String(maxSentences),
     "retry note": feedbackLine,
     "story ages": storyAgesText(req),
   })
@@ -181,8 +198,8 @@ export function instructionsText(req: WriteRequest): string {
   if (!text.includes(MATERIAL_RULE)) text += `\n\n${MATERIAL_RULE}`;
   // No commentary around the stories, whatever the template says; the code strips it too (pipeline/script.ts).
   if (!text.includes(NO_COMMENTARY_RULE)) text += `\n\n${NO_COMMENTARY_RULE}`;
-  // At least four sentences a story, whatever the template says; the code checks it too.
-  if (!text.includes(MIN_SENTENCES_RULE)) text += `\n\n${MIN_SENTENCES_RULE}`;
+  // The show's number of sentences a story, whatever the template says; the code checks it too.
+  if (!text.includes(sentencesRule(minSentences, maxSentences))) text += `\n\n${sentencesRule(minSentences, maxSentences)}`;
   // Stories older than 24 hours are always called earlier news, also when the template does not say so.
   if (hasOld(req) && !template.includes("{story ages}")) text += `\n\nSTORY AGES: ${storyAgesText(req)}`;
   return text;
@@ -210,7 +227,7 @@ export const WRITER_REQUEST_NOTE =
 export const SAFEGUARDS = [
   "The app says your sign-on and sign-off itself, word for word, around the writer's script.",
   "The app checks the 1 to 5 minute length itself and asks for a rewrite, up to 3 tries in all, shortening the last one if it is still too long.",
-  "The app checks that every story has at least 4 sentences and asks for a story that falls short to be written again, also when your text leaves the rule out. A story still short after 3 tries is kept as written, with a note on the episode page, rather than left out or padded.",
+  "The app checks that every story has the show's number of sentences (Minimum and Maximum sentences per story, 3 and 6 unless changed) and asks for a story outside it to be written again, also when your text leaves the rule out. After 3 tries a story still too long is cut to its first sentences, and one still too short is kept as written, with a note on the episode page, rather than left out or padded.",
   "The app takes markdown and --- separator lines out of every word sent to HeyGen.",
   "The app keeps only the writer's story blocks (a HEADLINE: line and spoken words, matched to a real story) and throws away everything else: text before the first block or after the last, notes, caveats, apologies or remarks about the stories, their selection or the show's subject, and any goodbye or sign-off the writer adds. What was thrown away is listed, folded away, on the episode page.",
   "The app adds the AI-generated label and every source link to the YouTube description.",

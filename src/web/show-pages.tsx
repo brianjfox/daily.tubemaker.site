@@ -3,13 +3,13 @@ import { raw } from "hono/html";
 import type { AvatarCapability } from "../store";
 import { MODE_LABEL } from "../heygen/presenter";
 import { STATUS_LABEL, MESSAGE_MAX, type RunSummary, type Settings } from "../types";
-import { DEFAULT_FOOTAGE_PERCENT, ENGINES, MIN_STORIES_MAX, PROMPT_MAX, DEFAULT_SHOW_ID, type Show, type ShowFields } from "../show-types";
+import { DEFAULT_FOOTAGE_PERCENT, ENGINES, MIN_STORIES_MAX, SENTENCES_LIMIT, PROMPT_MAX, DEFAULT_SHOW_ID, type Show, type ShowFields } from "../show-types";
 import type { Choice } from "../services/types";
 import { NEW_SHOW_TEMPLATE, PROMPT_EXAMPLE, PROMPT_GUIDANCE } from "../shows/defaultPrompt";
 import type { PromptVersion, ScriptPreview } from "../shows/store";
 import { Flash, Page, StatusBadge, StoryAgeNote, fmtDateTime } from "./layout";
 import { AngledLookField } from "./video-look";
-import { DEFAULT_TEMPLATE, MATERIAL_TEMPLATE, PLACEHOLDERS, SAFEGUARDS, TEMPLATE_MAX, TEMPLATE_RULES, WRITER_REQUEST_NOTE, checkTemplate } from "../pipeline/compose";
+import { DEFAULT_MAX_SENTENCES, DEFAULT_MIN_SENTENCES, DEFAULT_TEMPLATE, MATERIAL_TEMPLATE, PLACEHOLDERS, SAFEGUARDS, TEMPLATE_MAX, TEMPLATE_RULES, WRITER_REQUEST_NOTE, checkTemplate } from "../pipeline/compose";
 
 type Msg = { msg?: string; kind?: string };
 
@@ -569,6 +569,21 @@ export function ShowEditorPage(v: EditorView) {
             When fewer stories on the show's subject came out in the last 24 hours, the app adds real fill-in stories: first less closely related ones from the last 24 hours,
             then older ones, up to 7 days, said to be earlier news. If there are still too few, nothing is posted and the episode waits for you to press Proceed anyway. At most
             as many as fit in 5 minutes.
+          </p>
+          <div class="row">
+            <div>
+              <label for="minSentences">Minimum sentences per story</label>
+              <input id="minSentences" name="minSentences" type="number" min="1" max={SENTENCES_LIMIT} step="1" value={String(s.minSentences ?? DEFAULT_MIN_SENTENCES)} style="max-width:8em" data-testid="min-sentences" />
+            </div>
+            <div>
+              <label for="maxSentences">Maximum sentences per story</label>
+              <input id="maxSentences" name="maxSentences" type="number" min="1" max={SENTENCES_LIMIT} step="1" value={String(s.maxSentences ?? DEFAULT_MAX_SENTENCES)} style="max-width:8em" data-testid="max-sentences" />
+            </div>
+          </div>
+          <p class="hint">
+            Each story is written in at least the minimum and at most the maximum number of sentences. The app counts them itself and has a story outside the range written
+            again, up to 3 tries; after that a story still too long is cut to its first sentences and one still too short is kept as it is. The video must still run 1 to 5
+            minutes, so with only one or two stories more sentences are allowed than the maximum.
           </p>
           <label for="footagePercent">Stories with a video clip (percent)</label>
           <input id="footagePercent" name="footagePercent" type="number" min="0" max="100" step="1" value={String(s.footagePercent ?? DEFAULT_FOOTAGE_PERCENT)} style="max-width:8em" data-testid="footage-percent" />

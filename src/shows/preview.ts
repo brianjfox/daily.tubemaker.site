@@ -30,7 +30,7 @@ export async function previewScript(show: Show, s: Settings, svc: { news: NewsSe
       ? `Only ${chosen.length} of the ${min} stories this show needs were found, even with less related stories and stories up to 7 days old. A real run would stop and wait for you to press "Proceed anyway"; this preview used the stories found.`
       : undefined;
   const date = localDateTime(now, s.timeZone).date;
-  const { script, words, parts, dropped } = await writeScript(svc.writer, chosen, prettyDate(date), s.wordsPerMinute, { signOn: sh.signOn, signOff: sh.signOff, prompt: sh.prompt, template: sh.template ?? "" });
+  const { script, words, parts, dropped } = await writeScript(svc.writer, chosen, prettyDate(date), s.wordsPerMinute, { signOn: sh.signOn, signOff: sh.signOff, prompt: sh.prompt, template: sh.template ?? "", minSentences: sh.minSentences, maxSentences: sh.maxSentences });
   const minutes = Math.round((words / s.wordsPerMinute) * 10) / 10;
   const p: ScriptPreview = {
     ...base,

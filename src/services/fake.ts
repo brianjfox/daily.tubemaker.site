@@ -8,6 +8,8 @@ import { pictureFaults } from "../video/pictures";
 import { media, mediaFaults } from "../compose/media";
 import { YoutubeAuthError } from "./real";
 import { svgToPng } from "../video/render";
+import { DEFAULT_MAX_SENTENCES, DEFAULT_MIN_SENTENCES } from "../pipeline/compose";
+import { countSentences } from "../pipeline/script";
 
 /** A small plain picture standing in for a stock photo. */
 let photo: Promise<Uint8Array> | undefined;
@@ -182,6 +184,22 @@ function fakeItems(source: Source): FeedItem[] {
 
 const sentence = (words: number, filler: string) => Array.from({ length: words }, (_, i) => filler.split(" ")[i % filler.split(" ").length]).join(" ");
 
+/** A story's words with filler added: about `words` more words, the whole in `min` to `max` sentences. */
+function fillOut(base: string, words: number, min: number, max: number): string {
+  const filler = "in other words this story is worth following as the details become clearer";
+  const have = countSentences(base);
+  const k = Math.min(Math.max(0, max - have), Math.max(min - have, words > 0 ? Math.ceil(words / 22) : 0));
+  if (k <= 0) return words > 0 ? `${base.trim().replace(/[.!?]+$/, "")}, and ${sentence(words, filler)}.` : base;
+  const total = Math.max(words, k * 3);
+  const out: string[] = [];
+  for (let i = 0; i < k; i++) {
+    const n = Math.floor(total / k) + (i < total % k ? 1 : 0);
+    const text = sentence(n, filler);
+    out.push(`${text.charAt(0).toUpperCase()}${text.slice(1)}.`);
+  }
+  return `${base.trim()} ${out.join(" ")}`;
+}
+
 const FAKE_PRICES: Record<string, number> = { NVDA: 140, MSFT: 420, GOOGL: 170, AAPL: 225 };
 
 const videos = new Map<string, { polls: number; words: number }>();
@@ -218,11 +236,9 @@ export const fakeServices: Services = {
       if (fakeControl.writeVia) return fakeControl.writeVia(req);
       const spoken = req.stories.map((s) => `${s.title}, as reported by ${s.sources.map((x) => x.outlet).join(" and ")}. ${s.summary}`);
       const have = spoken.join(" ").split(/\s+/).length;
-      if (have < req.targetWords) {
-        const each = Math.ceil((req.targetWords - have) / spoken.length);
-        for (let i = 0; i < spoken.length; i++)
-          spoken[i] += " " + sentence(each, "In other words, this story is worth following as the details become clearer.").replace(/\.$/, "") + ".";
-      }
+      // Filled up to the asked length, in as many sentences as the show allows for a story.
+      const each = have < req.targetWords ? Math.ceil((req.targetWords - have) / spoken.length) : 0;
+      for (let i = 0; i < spoken.length; i++) spoken[i] = fillOut(spoken[i]!, each, req.minSentences ?? DEFAULT_MIN_SENTENCES, req.maxSentences ?? DEFAULT_MAX_SENTENCES);
       const over = spoken.join(" ").split(/\s+/).length - req.maxWords;
       if (over > 0) {
         const cut = Math.ceil(over / spoken.length) + 2;
