@@ -30,6 +30,11 @@ export type ClipSpec = {
   hasAudio: boolean;
   rawCodec?: string;
   lowerThird?: { png: string; x: number; y: number; from: number; to: number };
+  /**
+   * A stock video clip that fills the picture from `from` to `to` seconds, fading in and out, while
+   * the presenter's sound goes on; the clip's own sound is not used. The lower third stays on top.
+   */
+  cutaway?: { file: string; from: number; to: number; fade: number };
   keySettings?: KeySettings;
 };
 
@@ -61,6 +66,11 @@ export function clipArgs(s: ClipSpec): string[] {
     args.push("-loop", "1", "-framerate", String(FPS), "-t", D, "-i", s.lowerThird.png);
     lowerIn = next++;
   }
+  let cutIn = -1;
+  if (s.cutaway) {
+    args.push("-an", "-t", (s.cutaway.to - s.cutaway.from).toFixed(3), "-i", s.cutaway.file);
+    cutIn = next++;
+  }
   let audioIn = "1:a";
   if (!s.hasAudio) {
     args.push("-f", "lavfi", "-t", D, "-i", "anullsrc=r=48000:cl=stereo");
@@ -74,6 +84,18 @@ export function clipArgs(s: ClipSpec): string[] {
     `[bg][p]overlay=x=${s.place.x}:y=${s.place.y}:format=yuv420[v0]`,
   ];
   let last = "v0";
+  if (s.cutaway) {
+    const c = s.cutaway;
+    const len = c.to - c.from;
+    const fade = Math.min(c.fade, len / 3).toFixed(2);
+    // Scaled to fill the frame, faded in and out through its transparency, and moved to its place in time.
+    f.push(
+      `[${cutIn}:v]fps=${FPS},scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,format=yuva420p,` +
+        `fade=t=in:st=0:d=${fade}:alpha=1,fade=t=out:st=${(len - Number(fade)).toFixed(2)}:d=${fade}:alpha=1,setpts=PTS-STARTPTS+${c.from.toFixed(2)}/TB[cut]`,
+    );
+    f.push(`[${last}][cut]overlay=x=0:y=0:format=yuv420:eof_action=pass:enable='between(t,${c.from.toFixed(2)},${c.to.toFixed(2)})'[vc]`);
+    last = "vc";
+  }
   if (s.lowerThird) {
     const lt = s.lowerThird;
     f.push(`[${last}][${lowerIn}:v]overlay=x=${lt.x}:y=${lt.y}:enable='between(t,${lt.from.toFixed(2)},${lt.to.toFixed(2)})'[v1]`);
@@ -197,9 +219,9 @@ export const fakeMedia: Media = {
     if (mediaFaults.delayMs) await new Promise((r) => setTimeout(r, mediaFaults.delayMs));
     mediaFaults.log.push({ out: spec.out, start, end: Date.now() });
     faultFor(spec.key);
-    for (const p of [spec.plate, spec.raw]) if (!existsSync(p)) throw new MediaError(`ffmpeg could not make the video: ${p.split("/").pop()} is missing.`);
+    for (const p of [spec.plate, spec.raw, ...(spec.cutaway ? [spec.cutaway.file] : [])]) if (!existsSync(p)) throw new MediaError(`ffmpeg could not make the video: ${p.split("/").pop()} is missing.`);
     onProgress?.(spec.durationSec);
-    writeFileSync(spec.out, JSON.stringify({ fake: "clip", durationSec: spec.durationSec, width: spec.size.width, height: spec.size.height, mode: spec.mode, lowerThird: Boolean(spec.lowerThird) }));
+    writeFileSync(spec.out, JSON.stringify({ fake: "clip", durationSec: spec.durationSec, width: spec.size.width, height: spec.size.height, mode: spec.mode, lowerThird: Boolean(spec.lowerThird), ...(spec.cutaway ? { cutaway: { from: spec.cutaway.from, to: spec.cutaway.to } } : {}) }));
   },
   async join(spec, onProgress) {
     writeFileSync(spec.listFile, listText(spec.clips));

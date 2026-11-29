@@ -89,6 +89,63 @@ async function makeClip(key: string, mode: "green" | "transparent", preset: "wid
 }
 
 describe.skipIf(!have)("composing with real ffmpeg", () => {
+  test("a stock video clip fills the picture for its time, then the presenter is back; the length and the sound are the presenter's", async () => {
+    const seconds = 8;
+    const raw = join(dir, "cut-raw.mp4");
+    await realMedia.standInPresenter(raw, seconds, "green");
+    const probe = await ffprobe(raw);
+    const plate = join(dir, "cut-plate.png");
+    writeFileSync(plate, await scenePng(bg, "wide", cardSvg("Chip maker reports record quarter", "TEST")));
+    const lt = await lowerThirdPng("Chip maker reports record quarter", size);
+    writeFileSync(join(dir, "cut-lt.png"), lt.png);
+    // A made-up stock clip: plain orange, 4:3 (so it must be cut to fill 16:9), longer than needed, with its own loud sound.
+    const stock = join(dir, "cut-stock.mp4");
+    await runFfmpeg(["-f", "lavfi", "-i", "color=c=0xff8000:s=640x480:r=25:d=6", "-f", "lavfi", "-i", "sine=frequency=1500:duration=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", stock], { nice: false });
+    const out = join(dir, "cut.mp4");
+    const place = placeInPixels(PRESENTER.wide, size);
+    await realMedia.composeClip({
+      key: "cut", out, plate, raw, mode: "green", size, place, durationSec: probe.durationSec, hasAudio: probe.hasAudio, rawCodec: probe.videoCodec,
+      lowerThird: { png: join(dir, "cut-lt.png"), x: lt.box.x, y: lt.box.y, from: 0.3, to: 7.5 },
+      cutaway: { file: stock, from: 3, to: 6, fade: 0.3 },
+    });
+    const p = await ffprobe(out);
+    expect(p.width).toBe(W);
+    expect(p.height).toBe(H);
+    expect(Math.abs(p.durationSec - seconds)).toBeLessThan(0.15);
+    expect(p.hasAudio).toBe(true);
+    // The clip's orange, apart from the amber accent on the card and the lower third.
+    const isOrange = (r: number, g: number, b: number) => r > 225 && g > 95 && g < 150 && b < 35;
+    const whole = { x: 0, y: 0, w: W, h: H };
+    const head = headInFrame(PRESENTER.wide);
+    const headBox = { x: head.x * W, y: head.y * H, w: head.w * W, h: head.h * H };
+    const lowerBox = { x: lt.box.x + 20, y: lt.box.y + 8, w: lt.box.w - 40, h: lt.box.h - 16 };
+    // Before the clip: the room and the presenter, no orange.
+    const before = await frameAt(out, 1.5);
+    expect(countIn(before, whole, isOrange)).toBe(0);
+    expect(countIn(before, headBox, isHead)).toBeGreaterThan(100);
+    // During it: the clip covers the whole picture, the presenter included, except under the lower third.
+    const during = await frameAt(out, 4.5);
+    expect(countIn(during, headBox, isHead)).toBe(0);
+    expect(countIn(during, whole, isOrange)).toBeGreaterThan(W * H * 0.8);
+    expect(countIn(during, lowerBox, isOrange)).toBe(0);
+    // Half-way through the fade-in the room still shows through.
+    const fading = await frameAt(out, 3.13);
+    expect(countIn(fading, whole, isOrange)).toBeLessThan(W * H * 0.5);
+    // After it: the presenter again.
+    const after = await frameAt(out, 7);
+    expect(countIn(after, whole, isOrange)).toBe(0);
+    expect(countIn(after, headBox, isHead)).toBeGreaterThan(100);
+    // The sound is the presenter's steady 330 Hz tone throughout, not the clip's 1500 Hz.
+    const pcm = join(dir, "cut.pcm");
+    await runFfmpeg(["-ss", "4", "-t", "1", "-i", out, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", pcm], { nice: false });
+    const samples = new Int16Array(await Bun.file(pcm).arrayBuffer());
+    let crossings = 0;
+    for (let i = 1; i < samples.length; i++) if (samples[i - 1]! < 0 !== samples[i]! < 0) crossings++;
+    const hz = crossings / 2 / (samples.length / 48000);
+    expect(hz).toBeGreaterThan(280);
+    expect(hz).toBeLessThan(380);
+  }, 120_000);
+
   test("a green-screen clip: right size and length, green removed around the presenter, head clear of graphic and lower third", async () => {
     const out = await makeClip("green", "green", "close", 2, "Chip maker reports record quarter");
     const p = await ffprobe(out);
