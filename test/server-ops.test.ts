@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { clock, fakeControl, fresh, store, waitIdle } from "./helpers";
+import { clock, fakeControl, fresh, runNowAndWait, store, waitIdle } from "./helpers";
 import { sqliteD1 } from "./d1-sqlite";
 import { d1Storage } from "../src/storage/d1";
 import { serverStorage } from "../src/storage/server";
@@ -75,6 +75,25 @@ describe("the server program", () => {
       // The key export prints the key kept in the data folder.
       const exp = Bun.spawnSync(["bun", "scripts/export-secret-key.ts"], { cwd: root, env: { ...process.env, DATA_DIR: dir, SECRET_KEY: "" } });
       expect(exp.stdout.toString()).toContain(readFileSync(join(dir, "keys", "secret.key"), "utf8").trim());
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  }, 60_000);
+
+  test("a restart lets go of the lease the program before left on an episode, so the episode carries on at once", async () => {
+    // An episode whose program stopped while composing: its lease would otherwise hold for up to 3 hours.
+    const { call, dataDir } = await fresh();
+    const { episode } = await runNowAndWait(call);
+    const now = Date.now();
+    expect(await store.claim(episode.id, "the-program-before", now, now + 3 * 60 * 60_000)).toBe(true);
+    expect(await store.claim(episode.id, "the-new-program", now, now + 60_000)).toBe(false);
+    const port = String(45000 + Math.floor(Math.random() * 2000));
+    const proc = start({ DATA_DIR: dataDir, PORT: port, NODE_ENV: "production", DASHBOARD_PASSWORD: "test-password", FAKE_SERVICES: "1", VIDEO_TOOLS_AUTO_INSTALL: "0" });
+    try {
+      const out = await waitReady(proc);
+      expect(out).toContain("Let go of 1 lease left by the program that ran before");
+      expect(await store.claim(episode.id, "the-new-program", Date.now(), Date.now() + 60_000)).toBe(true);
     } finally {
       proc.kill();
       await proc.exited;

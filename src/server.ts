@@ -61,6 +61,10 @@ if (keySource === "created")
 startFileLogs(resolve(dataDir, "logs"), () => [process.env.DASHBOARD_PASSWORD ?? "", process.env.SECRET_KEY ?? "", process.env.SPACES_SECRET ?? "", process.env.CF_API_TOKEN ?? ""]);
 useStorage(serverStorage(dataDir));
 useMailer(nodemailerMailer);
+// A restart in the middle of an episode leaves that episode's lease behind (up to 3 hours while
+// composing); let go of it now, so the episode carries on at once instead of when the lease runs out.
+const leftBehind = await store.releaseAll();
+if (leftBehind) log.info(`Let go of ${leftBehind} ${leftBehind === 1 ? "lease" : "leases"} left by the program that ran before; unfinished episodes carry on now.`);
 await loadSavedAddress();
 const pwSource = await passwordSource();
 log.info(

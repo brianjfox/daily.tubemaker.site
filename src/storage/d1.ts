@@ -63,6 +63,10 @@ export function d1Storage(db: D1Database): Storage {
     async release(id, holder) {
       await db.prepare("UPDATE runs SET lease_holder = NULL, lease_until = NULL WHERE id = ? AND lease_holder = ?").bind(id, holder).run();
     },
+    async releaseAll() {
+      const r = await db.prepare("UPDATE runs SET lease_holder = NULL, lease_until = NULL WHERE lease_holder IS NOT NULL").run();
+      return r.meta.changes ?? 0;
+    },
     async listShows() {
       // The template has its own column (migrations/0004_show_template.sql); it wins over the copy in data.
       const { results } = await db.prepare("SELECT data, template FROM shows ORDER BY created_at, id").all<{ data: string; template: string | null }>();

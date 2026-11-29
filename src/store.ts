@@ -124,6 +124,13 @@ class Store {
   release(id: string, holder: string) {
     return db().release(id, holder);
   }
+  /**
+   * For the server's start-up only: one program works on the runs there, so a lease found at start
+   * was left by the program that ran before (a restart or a new release) and nothing holds it any more.
+   */
+  releaseAll() {
+    return db().releaseAll();
+  }
 
   async settings(): Promise<Settings> {
     return SettingsSchema.parse((await db().getDoc("settings")) ?? {});
