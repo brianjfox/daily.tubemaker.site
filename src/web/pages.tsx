@@ -1,7 +1,8 @@
 import { clock, config } from "../config";
 import { MIN_PASSWORD } from "../dashboard-password";
 import { formatDuration, postBlocked } from "../pipeline/run";
-import { STATUS_LABEL, STEP_LABEL, type Run, type RunSummary, type Settings } from "../types";
+import { ACTIVE, STATUS_LABEL, STEP_LABEL, type Run, type RunSummary, type Settings } from "../types";
+import { composeProgress } from "../pipeline/composite";
 import type { Choice } from "../services/types";
 import { raw } from "hono/html";
 import { Flash, Page, StatusBadge, StoryAgeNote, fmtDateTime, fmtDay } from "./layout";
@@ -123,7 +124,7 @@ export type EpisodesView = {
 
 export function EpisodesPage(p: EpisodesView) {
   const tz = p.settings.timeZone;
-  const active = p.runs.some((r) => ["waiting", "gathering", "writing", "preparing", "rendering", "posting"].includes(r.status));
+  const active = p.runs.some((r) => ACTIVE.includes(r.status));
   const shows = p.shows ?? [];
   return (
     <Page title="Episodes" nav="episodes" refresh={active ? 10 : undefined}>
@@ -390,6 +391,67 @@ export function ConfirmRunPage({ message, showId }: { message: string; showId?: 
 /** After this long without activity an unfinished run's page says the step may be stuck. */
 const STALL_NOTE_MS = 10 * 60_000;
 
+/** A length of time in words: "45 seconds", "3 minutes 20 seconds", "1 hour 5 minutes". */
+export function spanText(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const unit = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  if (s < 60) return unit(s, "second");
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 && m < 10 ? `${unit(m, "minute")} ${unit(s % 60, "second")}` : unit(m, "minute");
+  return m % 60 ? `${unit(Math.floor(m / 60), "hour")} ${unit(m % 60, "minute")}` : unit(Math.floor(m / 60), "hour");
+}
+
+/**
+ * While an episode is being made: the step it is in and for how long, what it is doing right now,
+ * about how long is left while composing, and when it last showed a sign of work, so a slow step
+ * can be told from a stuck one.
+ */
+function NowPanel({ run }: { run: Run }) {
+  const now = clock.now().getTime();
+  const last = run.history.at(-1);
+  const inStep = last ? (now - new Date(last.at).getTime()) / 1000 : 0;
+  const quiet = run.activityAt ? (now - new Date(run.activityAt).getTime()) / 1000 : undefined;
+  const total = (now - new Date(run.attemptStartedAt).getTime()) / 1000;
+  const cp = run.status === "composing" ? composeProgress(run, now) : undefined;
+  return (
+    <div class="notice" data-testid="now">
+      <strong>
+        Now: {STATUS_LABEL[run.status]}, for {spanText(inStep)} so far
+      </strong>{" "}
+      <span class="muted">(the episode was started {spanText(total)} ago)</span>
+      {cp ? (
+        <>
+          <br />
+          <span data-testid="now-detail">
+            {cp.now}
+            {cp.elapsedSec !== undefined ? ` (${spanText(cp.elapsedSec)} on this so far)` : ""}.
+          </span>
+          {cp.leftSec !== undefined ? (
+            <>
+              <br />
+              <span data-testid="time-left">
+                About {spanText(Math.max(60, Math.ceil(cp.leftSec / 60) * 60))} left until the video is composed
+                {cp.rate ? `: this server takes about ${cp.rate.toFixed(1)} seconds for each second of video` : ", going by a typical speed until the first clip is done"}.
+              </span>
+            </>
+          ) : null}
+        </>
+      ) : run.activity ? (
+        <>
+          <br />
+          <span data-testid="now-detail">{run.activity}.</span>
+        </>
+      ) : null}
+      <br />
+      <span class="small muted" data-testid="heartbeat">
+        {quiet !== undefined ? `Last sign of work: ${quiet < 3 ? "just now" : `${spanText(quiet)} ago`}. ` : ""}
+        This page loads itself again every 5 seconds.
+        {run.status === "composing" ? " While composing, progress is noted every 5 seconds; more than a minute without a sign of work means something is wrong." : ""}
+      </span>
+    </div>
+  );
+}
+
 function agoText(iso: string) {
   const min = Math.max(0, Math.round((clock.now().getTime() - new Date(iso).getTime()) / 60_000));
   if (min < 1) return "just now";
@@ -460,7 +522,8 @@ function WritingAttempts({ run, tz }: { run: Run; tz: string }) {
 
 export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run; settings: Settings; reconnect: boolean } & Msg) {
   const tz = settings.timeZone;
-  const active = ["waiting", "gathering", "writing", "preparing", "rendering", "posting"].includes(run.status);
+  // Every step that is still being worked on, composing included: the page then loads itself again every few seconds.
+  const active = ACTIVE.includes(run.status);
   const action = (name: string, label: string, cls = "btn") => (
     <form method="post" action={`/episodes/${run.id}/${name}`}>
       <button class={cls} type="submit" data-testid={`btn-${name}`}>
@@ -495,6 +558,7 @@ export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run;
           </a>
         </div>
       </div>
+      {active ? <NowPanel run={run} /> : null}
       {run.activityAt ? (
         <p class="small muted" data-testid="last-activity">
           Last activity: {fmtDateTime(run.activityAt, tz)} ({agoText(run.activityAt)}){run.activity ? ` · ${run.activity}` : ""}
@@ -606,15 +670,22 @@ export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run;
         <section class="card" aria-labelledby="h-steps">
           <h2 id="h-steps">What happened</h2>
           <ol class="steps" data-testid="history">
-            {run.history.map((h) => (
-              <li>
-                <time datetime={h.at}>{fmtDateTime(h.at, tz)}</time>
-                <span>
-                  <strong>{STATUS_LABEL[h.status]}</strong>
-                  {h.note ? <span class="muted"> · {h.note}</span> : null}
-                </span>
-              </li>
-            ))}
+            {run.history.map((h, i) => {
+              // How long each step took: until the next entry, or until now for the step still going.
+              const next = run.history[i + 1];
+              const until = next ? new Date(next.at).getTime() : active ? clock.now().getTime() : undefined;
+              const took = until !== undefined ? (until - new Date(h.at).getTime()) / 1000 : undefined;
+              return (
+                <li>
+                  <time datetime={h.at}>{fmtDateTime(h.at, tz)}</time>
+                  <span>
+                    <strong>{STATUS_LABEL[h.status]}</strong>
+                    {took !== undefined && took >= 1 ? <span class="muted" data-testid="step-took"> · {next ? "took" : "so far"} {spanText(took)}</span> : null}
+                    {h.note ? <span class="muted"> · {h.note}</span> : null}
+                  </span>
+                </li>
+              );
+            })}
             {run.heygen?.states.map((s) => (
               <li>
                 <time datetime={s.at}>{fmtDateTime(s.at, tz)}</time>
@@ -1001,7 +1072,19 @@ export function SettingsPage(v: SettingsView) {
 }
 
 const CLIP_STATE = (c: NonNullable<Run["clips"]>[number]) =>
-  c.composed ? "Composed" : c.error ? "Problem" : c.raw ? (c.reused ? "Reused, waiting to compose" : "Rendered, waiting to compose") : c.heygenId ? "Rendering at HeyGen" : "Waiting";
+  c.composed
+    ? `Composed${c.composeSeconds ? ` in ${spanText(c.composeSeconds)}` : ""}`
+    : c.error
+      ? "Problem"
+      : c.composeStartedAt
+        ? `Composing now, ${c.composePercent ?? 0}%`
+        : c.raw
+          ? c.reused
+            ? "Reused, waiting to compose"
+            : "Rendered, waiting to compose"
+          : c.heygenId
+            ? "Rendering at HeyGen"
+            : "Waiting";
 
 /** Each presenter clip's progress (FR-13): rendered, composed, reused, or its problem. */
 export function EpisodeClips({ run }: { run: Run }) {
@@ -1018,7 +1101,7 @@ export function EpisodeClips({ run }: { run: Run }) {
         <thead>
           <tr>
             <th>Clip</th>
-            <th>Camera</th>
+            <th>Length</th>
             <th>State</th>
           </tr>
         </thead>
@@ -1026,9 +1109,13 @@ export function EpisodeClips({ run }: { run: Run }) {
           {clips.map((c, i) => (
             <tr>
               <td data-label="Clip">{c.kind === "sign_on" ? "Sign-on" : c.kind === "sign_off" ? "Sign-off" : `Story ${i}: ${c.headline ?? ""}`}</td>
-              <td data-label="Camera">{c.preset.charAt(0).toUpperCase() + c.preset.slice(1)}</td>
+              <td data-label="Length" class="num">
+                {c.rawSeconds ? `${Math.round(c.rawSeconds)} s` : "–"}
+              </td>
               <td data-label="State">
-                <span class={`badge ${c.composed ? "b-ok" : c.error ? "b-bad" : "b-info"}`}>{CLIP_STATE(c)}</span>
+                <span class={`badge ${c.composed ? "b-ok" : c.error ? "b-bad" : c.composeStartedAt ? "b-warn" : "b-info"}`} style="white-space:normal">
+                  {CLIP_STATE(c)}
+                </span>
                 {c.error ? <div class="small">{c.error}</div> : null}
               </td>
             </tr>

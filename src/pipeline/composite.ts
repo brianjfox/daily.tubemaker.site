@@ -167,6 +167,55 @@ export async function waitClips(run: Run): Promise<"later" | void> {
   return done < clips.length ? "later" : undefined;
 }
 
+/** When no clip of this episode is composed yet: about this many seconds of work for each second of video (a 1 CPU server at 1080p takes about 5). */
+export const COMPOSE_RATE_GUESS = 4;
+/** Joining takes about this share of the composing rate. */
+export const JOIN_RATE_SHARE = 0.55;
+
+export type ComposeProgress = {
+  /** What is being worked on now, in words. */
+  now: string;
+  /** Seconds the current piece has been worked on. */
+  elapsedSec?: number;
+  /** About how many seconds are left until the video is composed, when it can be told. */
+  leftSec?: number;
+  /** Seconds of work for each second of video, measured on this episode's finished clips. */
+  rate?: number;
+};
+
+/**
+ * Where composing stands, for the episode page: the clip or join being worked on, how long it has
+ * taken, and about how long is left, worked out from how fast this episode's finished clips went.
+ */
+export function composeProgress(run: Run, nowMs: number): ComposeProgress | undefined {
+  const clips = run.clips;
+  if (!clips?.length || run.video) return undefined;
+  const done = clips.filter((c) => c.composed && c.composeSeconds && c.rawSeconds);
+  const measured = done.length ? done.reduce((s, c) => s + c.composeSeconds!, 0) / done.reduce((s, c) => s + c.rawSeconds!, 0) : undefined;
+  const rate = measured ?? COMPOSE_RATE_GUESS;
+  const total = clips.reduce((s, c) => s + (c.rawSeconds ?? 0), 0);
+  const joinAll = total * rate * JOIN_RATE_SHARE;
+  const round = (n: number) => Math.max(0, Math.round(n));
+  if (run.join && !run.join.seconds) {
+    const elapsed = (nowMs - new Date(run.join.startedAt).getTime()) / 1000;
+    const p = run.join.percent;
+    return { now: `Joining the ${clips.length} clips and adding the ticker, ${p}% done`, elapsedSec: round(elapsed), leftSec: round(p >= 5 ? (elapsed * (100 - p)) / p : joinAll - elapsed), ...(measured ? { rate: measured } : {}) };
+  }
+  const waiting = clips.filter((c) => !c.composed);
+  if (!waiting.length) return { now: "All clips are composed; joining them is next", leftSec: round(joinAll), ...(measured ? { rate: measured } : {}) };
+  const current = waiting.find((c) => c.composeStartedAt);
+  let left = joinAll;
+  for (const c of waiting) left += (c.rawSeconds ?? 0) * rate * (c === current ? 1 - (c.composePercent ?? 0) / 100 : 1);
+  if (!current) return { now: `${clips.length - waiting.length} of ${clips.length} clips composed`, leftSec: round(left), ...(measured ? { rate: measured } : {}) };
+  const name = clipName(current, clips);
+  return {
+    now: `Composing clip ${clips.indexOf(current) + 1} of ${clips.length} (${name}, ${Math.round(current.rawSeconds ?? 0)} seconds long), ${current.composePercent ?? 0}% done`,
+    elapsedSec: round((nowMs - new Date(current.composeStartedAt!).getTime()) / 1000),
+    leftSec: round(left),
+    ...(measured ? { rate: measured } : {}),
+  };
+}
+
 /** Output size of the finished video (NFR-14). */
 const sizeOf = async () => SIZES[(await store.settings()).videoSize];
 
@@ -230,8 +279,11 @@ export async function composeNext(run: Run): Promise<"later" | "again" | void> {
     }
     const out = join(files.workDir(run.id), `clip-${c.key}.mp4`);
     c.composeAttempts = (c.composeAttempts ?? 0) + 1;
+    c.composeStartedAt = new Date().toISOString();
+    c.composePercent = 0;
     touch(run, `Composing video: clip ${n} of ${clips.length} (${clipName(c, clips)})`);
     await store.saveRun(run);
+    log.info(`run ${run.id}: composing clip ${n} of ${clips.length} (${clipName(c, clips)}, ${dur.toFixed(1)} s long${cutaway ? ", with its video clip" : ""})`);
     const preset = (PRESENTER[c.preset as PresetName] ? c.preset : "wide") as PresetName;
     let lastSave = 0;
     await media().composeClip(
@@ -239,17 +291,24 @@ export async function composeNext(run: Run): Promise<"later" | "again" | void> {
       (sec) => {
         if (Date.now() - lastSave < 5000) return;
         lastSave = Date.now();
-        touch(run, `Composing video: clip ${n} of ${clips.length}, ${Math.min(100, Math.round((sec / dur) * 100))}%`);
+        c.composePercent = Math.min(100, Math.round((sec / dur) * 100));
+        touch(run, `Composing video: clip ${n} of ${clips.length}, ${c.composePercent}%`);
         void store.saveRun(run);
       },
     );
     c.composed = out;
     c.composeSeconds = Math.round((Date.now() - started) / 100) / 10;
+    c.composeStartedAt = undefined;
+    c.composePercent = undefined;
     c.error = undefined;
     touch(run, `Composed clip ${n} of ${clips.length}`);
     await store.saveRun(run);
+    log.info(`run ${run.id}: composed clip ${n} of ${clips.length} in ${c.composeSeconds} s (${(c.composeSeconds / dur).toFixed(1)} s of work for each second of video)`);
   } catch (e) {
     c.error = e instanceof Error ? e.message : String(e);
+    c.composeStartedAt = undefined;
+    c.composePercent = undefined;
+    log.info(`run ${run.id}: composing clip ${n} of ${clips.length} failed after ${Math.round((Date.now() - started) / 1000)} s: ${c.error}`);
     if (e instanceof MediaError && withStock && stock) {
       // The stock clip may be what ffmpeg could not read: the story is composed again without it, and that try is not counted.
       Object.assign(stock, { kind: "none", from: undefined, to: undefined, note: "The video clip could not be put into the story, so the story is shown without it." });
@@ -309,15 +368,21 @@ export async function joinFinal(run: Run, sh: ShowSnapshot, costPerMinute: numbe
       ticker = { strip: join(work, "ticker.png"), loopWidth: strip.loopWidth, y: bar.y, speed: tickerSpeed(size), from: lengths[0]!, to: total - lengths.at(-1)!, ...(tag ? { tag } : {}) };
     }
     const out = files.finalPath(run.id);
+    const joinStarted = Date.now();
+    run.join = { startedAt: new Date(joinStarted).toISOString(), percent: 0 };
     touch(run, "Composing video: joining the clips and adding the ticker");
     await store.saveRun(run);
+    log.info(`run ${run.id}: joining ${clips.length} clips (${total.toFixed(1)} s of video)${ticker ? " and adding the ticker" : ""}`);
     let lastSave = 0;
     await media().join({ out, clips: clips.map((c) => c.composed!), listFile: join(work, "clips.txt"), size, ...(ticker ? { ticker } : {}) }, (sec) => {
       if (Date.now() - lastSave < 5000) return;
       lastSave = Date.now();
-      touch(run, `Composing video: joining, ${Math.min(100, Math.round((sec / total) * 100))}%`);
+      run.join!.percent = Math.min(100, Math.round((sec / total) * 100));
+      touch(run, `Composing video: joining, ${run.join!.percent}%`);
       void store.saveRun(run);
     });
+    run.join = { ...run.join, percent: 100, seconds: Math.round((Date.now() - joinStarted) / 100) / 10 };
+    log.info(`run ${run.id}: joined in ${run.join.seconds} s`);
     const p = await media().probe(out);
     const madeSeconds = clips.filter((c) => !c.reused).reduce((s, c) => s + (c.rawSeconds ?? 0), 0);
     run.video = {
@@ -330,6 +395,7 @@ export async function joinFinal(run: Run, sh: ShowSnapshot, costPerMinute: numbe
     touch(run, "Video composed");
     await store.saveRun(run);
   } catch (e) {
+    run.join = undefined;
     if (e instanceof MediaError) throw new PlainError(`Joining the clips failed: ${e.message} Press Retry to try again; the composed clips are kept.`, "compose");
     throw e;
   } finally {
