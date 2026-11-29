@@ -28,7 +28,8 @@ const story = (title: string, i: number, summary = `${title}, the report said.`)
   sources: [{ outlet: "Car Wire", title, url: `https://cars.example.com/${i}`, publishedAt: new Date().toISOString() }],
 });
 const five = TITLES.map((t, i) => story(t, i));
-const words = (n: number) => Array.from({ length: n }, () => "detail").join(" ") + ".";
+/** n words in short sentences, so a story has well over the four sentences every story must have. */
+const words = (n: number) => Array.from({ length: n }, (_, i) => ((i + 1) % 4 === 0 || i === n - 1 ? "detail." : "detail")).join(" ");
 const block = (s: Story, n = 30) => `HEADLINE: ${s.title}\nTICKER: NONE\n${s.title}, Car Wire reports. ${words(n)}`;
 const blocks = (stories: Story[], n = 30) => stories.map((s) => block(s, n)).join("\n---\n");
 

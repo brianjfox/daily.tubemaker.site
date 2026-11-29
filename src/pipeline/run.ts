@@ -488,6 +488,7 @@ const STEP_FNS: Record<Step, StepFn> = {
       }
       if (attempt) {
         attempt.outcome = "written";
+        if (result.note) attempt.message = `${attempt.message ?? "Script written."} ${result.note}`;
         if (!attempt.message) attempt.message = "Script written.";
       }
       run.script = result.script;
@@ -500,6 +501,7 @@ const STEP_FNS: Record<Step, StepFn> = {
       w.feedback = undefined;
       w.last = undefined;
       w.got = undefined;
+      w.thin = undefined;
       w.short = undefined;
       await store.saveRun(run);
     };
@@ -512,6 +514,7 @@ const STEP_FNS: Record<Step, StepFn> = {
       w.feedback = undefined;
       w.last = undefined;
       w.got = undefined;
+      w.thin = undefined;
     }
     const drafts = w.attempts.filter((a) => a.outcome === "rewrite" && a.n > (w.since ?? 0)).length;
     const attempt: WriteAttempt = { n: w.attempts.length + 1, startedAt: now.toISOString(), outcome: "running" };
@@ -544,7 +547,7 @@ const STEP_FNS: Record<Step, StepFn> = {
     }
     attempt.endedAt = clock.now().toISOString();
     attempt.ms = Date.now() - started;
-    const j = takeDraft(text, run.chosen!, b, fixed, { feedback: w.feedback, last: w.last, got: w.got }, drafts, { signOn: sh.signOn, signOff: sh.signOff });
+    const j = takeDraft(text, run.chosen!, b, fixed, { feedback: w.feedback, last: w.last, got: w.got, thin: w.thin }, drafts, { signOn: sh.signOn, signOff: sh.signOff });
     // Text that was not story content never reaches the script; it is listed on the episode page.
     if (j.discarded.length) {
       attempt.discarded = j.discarded;
@@ -558,6 +561,7 @@ const STEP_FNS: Record<Step, StepFn> = {
       w.feedback = j.again.feedback;
       w.last = j.again.last;
       w.got = j.again.got;
+      w.thin = j.again.thin;
       log.info(`run ${run.id}: draft ${attempt.n} needs a rewrite: ${j.again.feedback} Answer began: ${attempt.answer.slice(0, 200)}`);
       await store.saveRun(run);
       return "again";
