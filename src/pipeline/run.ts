@@ -210,6 +210,8 @@ function touch(run: Run, what: string) {
 async function setStatus(run: Run, status: Status, note?: string) {
   const now = clock.now().toISOString();
   if (run.status !== status || note) run.history.push({ status, at: now, ...(note ? { note } : {}) });
+  // Each change of step is in the server's log, so a slow or stuck episode can be followed there.
+  if (run.status !== status) log.info(`run ${run.id}: ${STATUS_LABEL[run.status] ?? "started"} -> ${STATUS_LABEL[status]}${note ? ` (${note.slice(0, 160)})` : ""}`);
   if (run.status !== status || !run.activityAt) touch(run, note ?? STATUS_LABEL[status]);
   run.status = status;
   run.updatedAt = now;
@@ -915,7 +917,7 @@ export async function startOver(id: string): Promise<Run> {
   if (run.youtube) throw new ActionError("This episode is already on YouTube. Use Run now for a new one.");
   if (!["failed", "needs_attention", "rejected", "skipped"].includes(run.status) || isRunning(id))
     throw new ActionError(`Start over is only for failed, rejected, skipped or flagged episodes.`);
-  for (const k of ["stories", "olderStories", "found", "chosen", "proceedWithFew", "script", "parts", "signOn", "signOff", "scenes", "pictures", "lookUsed", "warnings", "scriptWords", "writing", "title", "description", "heygen", "video", "error", "failedStep", "approvedAt", "skippedReason", "sourceProblems", "postingStartedAt", "mode", "presenterMode", "clips", "fallbackNote", "footage", "footageDone"] as const)
+  for (const k of ["stories", "olderStories", "found", "chosen", "proceedWithFew", "script", "parts", "signOn", "signOff", "scenes", "pictures", "lookUsed", "warnings", "scriptWords", "writing", "title", "description", "heygen", "video", "error", "failedStep", "approvedAt", "skippedReason", "sourceProblems", "postingStartedAt", "mode", "presenterMode", "clips", "fallbackNote", "footage", "footageDone", "join"] as const)
     delete (run as any)[k];
   files.removeEpisode(id, "all");
   run.attemptStartedAt = clock.now().toISOString();
@@ -1083,6 +1085,7 @@ export async function editScript(id: string, script: string): Promise<Run> {
   } else if (run.scenes) run.scenes = (await plan(run)).scenes; // same pictures, new words
   run.heygen = undefined;
   run.video = undefined;
+  run.join = undefined;
   run.attemptStartedAt = clock.now().toISOString();
   await setStatus(run, "rendering", "Script edited; making the video again");
   void startRun(id);

@@ -290,6 +290,8 @@ export type Run = {
   /** How HeyGen films the presenter in composite mode. */
   presenterMode?: "transparent" | "green";
   clips?: Clip[];
+  /** The last step of composing, joining the clips and adding the ticker: when it began, how far it is, and how long it took. */
+  join?: { startedAt: string; percent: number; seconds?: number };
   /** Stock video or a stock photo for some of the stories, in the order the stories are tried; footageDone once the search is over. */
   footage?: Footage[];
   footageDone?: boolean;
@@ -353,6 +355,9 @@ export type Clip = {
   composed?: string;
   composeAttempts?: number;
   composeSeconds?: number;
+  /** While this clip is being composed: when that began and how far it is, in percent. */
+  composeStartedAt?: string;
+  composePercent?: number;
   error?: string;
 };
 
