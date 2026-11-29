@@ -3,7 +3,7 @@ import { raw } from "hono/html";
 import type { AvatarCapability } from "../store";
 import { MODE_LABEL } from "../heygen/presenter";
 import { STATUS_LABEL, MESSAGE_MAX, type RunSummary, type Settings } from "../types";
-import { ENGINES, MIN_STORIES_MAX, PROMPT_MAX, DEFAULT_SHOW_ID, type Show, type ShowFields } from "../show-types";
+import { DEFAULT_FOOTAGE_PERCENT, ENGINES, MIN_STORIES_MAX, PROMPT_MAX, DEFAULT_SHOW_ID, type Show, type ShowFields } from "../show-types";
 import type { Choice } from "../services/types";
 import { NEW_SHOW_TEMPLATE, PROMPT_EXAMPLE, PROMPT_GUIDANCE } from "../shows/defaultPrompt";
 import type { PromptVersion, ScriptPreview } from "../shows/store";
@@ -569,6 +569,13 @@ export function ShowEditorPage(v: EditorView) {
             When fewer stories on the show's subject came out in the last 24 hours, the app adds real fill-in stories: first less closely related ones from the last 24 hours,
             then older ones, up to 7 days, said to be earlier news. If there are still too few, nothing is posted and the episode waits for you to press Proceed anyway. At most
             as many as fit in 5 minutes.
+          </p>
+          <label for="footagePercent">Stories with a video clip (percent)</label>
+          <input id="footagePercent" name="footagePercent" type="number" min="0" max="100" step="1" value={String(s.footagePercent ?? DEFAULT_FOOTAGE_PERCENT)} style="max-width:8em" data-testid="footage-percent" />
+          <p class="hint">
+            About this share of each episode's stories get a stock video clip that fills the picture for part of the story while the presenter keeps talking and the ticker
+            keeps scrolling. The app searches the stock libraries whose keys are saved (Pexels, then Pixabay) and prefers clips without words on them. When no fitting clip is found, a stock photo goes in the story's
+            graphic box instead. Needs a Pixabay or Pexels key in Settings; 0 turns it off.
           </p>
           <label class="check">
             <input type="checkbox" name="charts" value="1" checked={s.charts} /> Stock charts for stories about a listed company's finances

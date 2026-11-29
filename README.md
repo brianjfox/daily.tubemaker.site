@@ -10,6 +10,8 @@ A password-protected dashboard shows each episode, its script, sources, clips an
 
 **Posting from the menu.** Right-click an episode in the list (or the title on its page) and choose **Post video** to post its finished video to YouTube. This works for an episode that is ready for review, one you rejected, and one that failed after its video was made (for example while posting). The item is greyed out, with the reason as its tooltip, when the video is already on YouTube or is not finished being made. While the schedule is off it asks first, as Approve does.
 
+**Video clips in stories.** About 60% of an episode's stories (each show sets its own share on its page; 0 turns it off) get a stock video clip. The clip fills the picture for the middle part of the story, starting a few seconds after the story begins and ending before it ends, while the presenter's voice goes on and the ticker keeps scrolling; the headline lower third stays on top, and the clip's own sound is not used. The app asks the writing service for a short search phrase for each story, searches the stock libraries whose keys are saved (Pexels first when it has one, then Pixabay), and has the writing service look at the results' preview pictures to pick the one that fits, preferring clips with no words, captions, logos or watermarks on them. When no fitting clip is found, a stock photo found the same way goes in the story's graphic box in place of the headline card (a story with a stock chart keeps its chart). A story with nothing fitting is shown the usual way, and no problem with the libraries stops an episode. The episode page says what each story got, from where, and what was searched for; the video's YouTube description credits the libraries and the makers. This applies to videos the app puts together itself, not to the fallback where HeyGen makes the whole video. Each story looked at costs one or two short requests to the writing service.
+
 **Deleting an episode.** Right-click an episode in the list (or the title on its page), or press **Delete** on its page (for phones), and confirm. Its script, sources, pictures and history leave the app; a video already on YouTube is not touched (the confirmation says so). An episode still being made cannot be deleted until it finishes or fails. The app remembers that the day was deleted, so the daily schedule does not make a new episode for that show and day by itself (press Run now for one), and a deleted episode's video still counts toward the month's video limit and cost.
 
 
@@ -33,10 +35,11 @@ Run `bun install` then `bun run dev`, open the address it prints and sign in wit
    1. At console.cloud.google.com, create a project and turn on "YouTube Data API v3".
    2. Under "OAuth consent screen", choose External, add the scope `youtube.upload`, and press **Publish app** so it is "In production" (in "Testing" the permission ends every 7 days).
    3. Under "Credentials", create an "OAuth client ID" of type Web application with this return address: `https://<your domain>/api/youtube/callback`. Copy the client ID and secret. If you used the old Cloudflare app, add this new address to the same client (keep the old one until you switch the old app off).
-4. **Stock prices (free):** a key from alphavantage.co (25 requests a day; the app uses at most 20, one per stock per day, shared by all shows).
-5. **Email alerts (optional):** an SMTP login, written as `smtps://user:password@smtp.example.com:465`.
-6. **The server:** see "How this runs in production" below.
-7. Open the dashboard, enter the keys in **Settings** (or import them from the old app), **Connect YouTube**, press each **Test** button, set up each show on **Shows** (avatar, voice, ticker stocks; press **Check framing**, then "Framing looks right" to allow the closer camera settings), run one episode with Run now, and press **Go live** on the Server page when you are happy.
+4. **Stock video and photos (free):** a key from pixabay.com/api/docs. One library is enough. A Pexels key (pexels.com/api) can be added as a second library, searched first, when Pexels is giving out keys (it had paused new keys in November 2026). Without either key, no story gets a video clip.
+5. **Stock prices (free):** a key from alphavantage.co (25 requests a day; the app uses at most 20, one per stock per day, shared by all shows).
+6. **Email alerts (optional):** an SMTP login, written as `smtps://user:password@smtp.example.com:465`.
+7. **The server:** see "How this runs in production" below.
+8. Open the dashboard, enter the keys in **Settings** (or import them from the old app), **Connect YouTube**, press each **Test** button, set up each show on **Shows** (avatar, voice, ticker stocks; press **Check framing**, then "Framing looks right" to allow the closer camera settings), run one episode with Run now, and press **Go live** on the Server page when you are happy.
 
 ## How this runs in production
 

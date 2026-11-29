@@ -90,6 +90,7 @@ function formFields(b: Record<string, unknown>): Record<string, unknown> {
   };
   if (b.minStories !== undefined) out.minStories = str(b, "minStories");
   if (b.tickerSymbols !== undefined) out.tickerSymbols = str(b, "tickerSymbols");
+  if (b.footagePercent !== undefined) out.footagePercent = str(b, "footagePercent");
   const sources: ShowFields["sources"] = [];
   for (let i = 0; i < 60 && (b[`src_url_${i}`] !== undefined || b[`src_name_${i}`] !== undefined); i++) {
     const url = str(b, `src_url_${i}`);

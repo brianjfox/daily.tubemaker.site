@@ -91,6 +91,7 @@ function fieldName(path: PropertyKey[]): string {
     privacy: "YouTube visibility",
     engine: "Engine",
     minStories: "Minimum number of stories",
+    footagePercent: "Stories with a video clip",
   };
   return names[String(path[0])] ?? String(path[0] ?? "show");
 }
@@ -277,6 +278,7 @@ export function snapshotOf(show: Show, s: Settings): ShowSnapshot {
     charts: show.charts,
     minStories: show.minStories,
     tickerSymbols: show.tickerSymbols,
+    footagePercent: show.footagePercent,
     takenAt: now(),
   };
 }

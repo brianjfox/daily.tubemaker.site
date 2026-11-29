@@ -8,6 +8,9 @@ export const PROMPT_MAX = 4000;
 export const SHOW_LIMIT = 20;
 /** The highest minimum number of stories a show can ask for (the 5-minute limit fits about 7). */
 export const MIN_STORIES_MAX = 7;
+/** The share of an episode's stories that get a stock video clip (or a photo) when a show does not say. */
+export const DEFAULT_FOOTAGE_PERCENT = 60;
+const FOOTAGE_MSG = "The share of stories with a video clip must be a whole number from 0 to 100";
 const MIN_STORIES_MSG = `The minimum number of stories must be a whole number from 1 to ${MIN_STORIES_MAX}`;
 
 export const SearchTermSchema = z.object({ text: z.string().trim().min(1).max(200), enabled: z.boolean().default(true) });
@@ -52,6 +55,8 @@ export const ShowFieldsSchema = z.object({
   charts: z.boolean().default(false),
   /** The fewest stories an episode is made with; fewer found, even with fill-ins, and the episode waits for the owner. */
   minStories: z.coerce.number().int(MIN_STORIES_MSG).min(1, MIN_STORIES_MSG).max(MIN_STORIES_MAX, MIN_STORIES_MSG).default(4),
+  /** About this share of an episode's stories, in percent, get a stock video clip (or a photo in the graphic box); 0 turns it off. */
+  footagePercent: z.coerce.number().int(FOOTAGE_MSG).min(0, FOOTAGE_MSG).max(100, FOOTAGE_MSG).default(DEFAULT_FOOTAGE_PERCENT),
   /** Stock symbols whose prices scroll in the ticker between the headlines (FR-56); may be empty. */
   tickerSymbols: z
     .union([z.string(), z.array(z.string())])
@@ -104,5 +109,7 @@ export type ShowSnapshot = {
   minStories?: number;
   /** The ticker's stock symbols; runs started before the ticker existed: the default list. */
   tickerSymbols?: string[];
+  /** The share of stories that get a stock video clip or photo, in percent; runs started before this existed: none. */
+  footagePercent?: number;
   takenAt: string;
 };

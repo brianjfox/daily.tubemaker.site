@@ -65,6 +65,8 @@ const SECRET_LABELS: Record<SecretName, string> = {
   googleClientSecret: "Google sign-in client secret",
   youtubeRefreshToken: "YouTube connection",
   priceApiKey: "stock-price key",
+  pexelsKey: "Pexels key",
+  pixabayKey: "Pixabay key",
 };
 /** Why a filled-in field was not saved: browsers fill the dashboard password into password fields. */
 const ignoredNote = (names: SecretName[]) =>
@@ -158,6 +160,9 @@ export async function testService(name: string): Promise<{ ok: boolean; message:
         return { ok: true, message: await svc.mail.test((await store.settings()).alertEmail) };
       case "prices":
         return { ok: true, message: await svc.prices.test() };
+      case "pexels":
+      case "pixabay":
+        return { ok: true, message: await svc.footage.test(name) };
       case "news": {
         const sources = (await defaultShow()).sources.filter((s) => s.enabled);
         const results = await Promise.all(
@@ -580,7 +585,7 @@ export function createApp() {
       });
       // A field left blank keeps the saved key.
       const patch: Partial<Record<SecretName, string>> = {};
-      for (const n of ["heygenKey", "anthropicKey", "newsApiKey", "googleClientId", "googleClientSecret", "priceApiKey"] as const) if (str(n)) patch[n] = str(n);
+      for (const n of ["heygenKey", "anthropicKey", "newsApiKey", "googleClientId", "googleClientSecret", "priceApiKey", "pexelsKey", "pixabayKey"] as const) if (str(n)) patch[n] = str(n);
       const { ignored } = await store.saveSecrets(patch);
       return back(c, "/settings", `Settings saved. They apply from the next run.${ignoredNote(ignored)}`);
     } catch (e) {

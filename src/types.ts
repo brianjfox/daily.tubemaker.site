@@ -171,7 +171,7 @@ export type Scene = {
   text: string;
   picture: string;
 };
-export type GraphicKind = "chart" | "card" | "none";
+export type GraphicKind = "chart" | "card" | "photo" | "none";
 export type Picture = {
   key: string;
   storyId?: string;
@@ -277,6 +277,9 @@ export type Run = {
   /** How HeyGen films the presenter in composite mode. */
   presenterMode?: "transparent" | "green";
   clips?: Clip[];
+  /** Stock video or a stock photo for some of the stories, in the order the stories are tried; footageDone once the search is over. */
+  footage?: Footage[];
+  footageDone?: boolean;
   /** When the working clips and the finished video file were removed by clean-up (FR-66). */
   filesRemovedAt?: string;
   finalRemovedAt?: string;
@@ -284,6 +287,37 @@ export type Run = {
   fallbackNote?: string;
   /** Set on episodes brought over from the old Cloudflare app. */
   importedAt?: string;
+};
+
+/**
+ * What is shown for one story besides the presenter: a stock video clip that fills the picture for
+ * part of the story while the voice goes on, or a stock photo in the story's graphic box. Found by
+ * searching Pexels, then Pixabay (src/pipeline/footage.ts).
+ */
+export type Footage = {
+  /** The story's clip key ("story-2"). */
+  key: string;
+  storyId: string;
+  /** What was searched for. */
+  term?: string;
+  kind: "video" | "still" | "none";
+  provider?: "pexels" | "pixabay";
+  /** Who made it, and its page at the provider, for the credits in the video's description. */
+  credit?: string;
+  pageUrl?: string;
+  /** A video: the downloaded file and its length. */
+  file?: string;
+  seconds?: number;
+  /** A still: the photo, cut to the graphic box, in the image store. */
+  imageId?: string;
+  /** When the clip shows within the story, in seconds (set when the story is composed). */
+  from?: number;
+  to?: number;
+  /** Which searches were already made for this story, so a retry does not repeat them. */
+  triedVideo?: boolean;
+  triedStill?: boolean;
+  /** Why nothing is shown, in plain words. */
+  note?: string;
 };
 
 /** One presenter clip of a composite video: sign-on, one per story, sign-off (FR-8, FR-24). */

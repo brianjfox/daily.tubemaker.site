@@ -27,6 +27,14 @@ export interface WriterService {
   write(req: WriteRequest): Promise<string>;
   /** Feeds and search terms for a subject, as suggestions the owner checks (FR-47). */
   suggestSources?(prompt: string): Promise<SourceSuggestion>;
+  /** One short stock-library search phrase per story, in the stories' order: what could be filmed, not the news itself. */
+  footageTerms?(stories: { headline: string; text: string }[]): Promise<string[]>;
+  /**
+   * Looks at the candidates' preview pictures and picks the one that fits the story best, preferring
+   * pictures with no words, captions, logos or watermarks on them. Returns its position, or undefined
+   * when none fits.
+   */
+  pickFootage?(req: { headline: string; text: string; kind: "video" | "photo"; previews: string[] }): Promise<number | undefined>;
   test(): Promise<string>;
 }
 
@@ -70,6 +78,34 @@ export interface PriceService {
   test(): Promise<string>;
 }
 
+export type FootageProvider = "pexels" | "pixabay";
+/** A stock video or photo a search found. */
+export type FootageCandidate = {
+  provider: FootageProvider;
+  id: string;
+  kind: "video" | "photo";
+  /** The file to download: an MP4, or a JPG or PNG. */
+  url: string;
+  /** A small preview picture, when the library gives one. */
+  preview?: string;
+  /** Its page at the library, and who made it. */
+  pageUrl: string;
+  credit: string;
+  seconds?: number;
+  width?: number;
+  height?: number;
+};
+export interface FootageService {
+  /** The libraries a key is saved for, in the order they are searched. */
+  providers(): Promise<FootageProvider[]>;
+  search(provider: FootageProvider, kind: "video" | "photo", term: string): Promise<FootageCandidate[]>;
+  /** Save a video to disk; refuses files over the size limit. */
+  download(url: string, path: string): Promise<void>;
+  /** A photo's bytes. */
+  fetchPhoto(url: string): Promise<Uint8Array>;
+  test(provider: FootageProvider): Promise<string>;
+}
+
 export interface YoutubeService {
   authUrl(state: string, redirectUri: string): Promise<string>;
   exchangeCode(code: string, redirectUri: string): Promise<void>;
@@ -92,4 +128,5 @@ export type Services = {
   youtube: YoutubeService;
   mail: MailService;
   prices: PriceService;
+  footage: FootageService;
 };

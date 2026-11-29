@@ -2,7 +2,7 @@
 // the episode page's list of scenes with their graphics and camera settings.
 import { raw } from "hono/html";
 import type { Choice } from "../services/types";
-import { DEFAULT_SIGN_OFF, DEFAULT_SIGN_ON, MESSAGE_MAX, type Run, type Settings } from "../types";
+import { DEFAULT_SIGN_OFF, DEFAULT_SIGN_ON, MESSAGE_MAX, type Footage, type Run, type Settings } from "../types";
 import { PRESETS, type PresetName } from "../video/presets";
 import { Flash, Page } from "./layout";
 
@@ -170,9 +170,45 @@ export function FramingPage(p: { preview?: string; previewNote?: string; stamp: 
   );
 }
 
-const GRAPHIC_LABEL = { chart: "Stock chart", card: "Headline card", none: "Background only" } as const;
+const GRAPHIC_LABEL = { chart: "Stock chart", card: "Headline card", photo: "Stock photo", none: "Background only" } as const;
 
 /** Episode page: each story's picture, graphic, camera setting and any warning (FR-35). */
+const LIBRARY = { pexels: "Pexels", pixabay: "Pixabay" } as const;
+const secs = (n: number) => `${Math.round(n)}s`;
+
+/** What stock video or photo a story got, where it came from, and when it shows; or why it got none. */
+function FootageLine({ f }: { f?: Footage }) {
+  if (!f || (f.kind === "none" && !f.note)) return null;
+  const source =
+    f.provider && f.pageUrl ? (
+      <>
+        {" "}
+        by {f.credit} on{" "}
+        <a href={f.pageUrl} target="_blank" rel="noopener">
+          {LIBRARY[f.provider]}
+        </a>
+      </>
+    ) : null;
+  return (
+    <>
+      <br />
+      <span data-testid="story-footage">
+        {f.kind === "video" ? (
+          <>
+            Video clip{source}
+            {f.from !== undefined && f.to !== undefined ? `, shown from ${secs(f.from)} to ${secs(f.to)} of the story` : f.note ? `. ${f.note}` : ", placed when the story is composed"}
+          </>
+        ) : f.kind === "still" ? (
+          <>Photo{source}</>
+        ) : (
+          <span class="muted">{f.note}</span>
+        )}
+        {f.term ? <span class="muted"> (searched for "{f.term}")</span> : null}
+      </span>
+    </>
+  );
+}
+
 export function EpisodeScenes({ run }: { run: Run }) {
   if (!run.pictures?.length || !run.scenes) return null;
   const stories = run.pictures.filter((p) => p.storyId);
@@ -211,6 +247,7 @@ export function EpisodeScenes({ run }: { run: Run }) {
                 <br />
                 Camera: {preset?.label ?? pic.preset} · Graphic: {pic.graphic ? GRAPHIC_LABEL[pic.graphic] : "not made yet"}
                 {pic.graphic === "chart" && pic.ticker ? ` (${pic.ticker})` : ""}
+                <FootageLine f={run.footage?.find((x) => x.storyId === pic.storyId)} />
               </figcaption>
             </figure>
           );
