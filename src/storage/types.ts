@@ -20,6 +20,8 @@ export interface Storage {
    */
   claim(id: string, holder: string, nowMs: number, untilMs: number): Promise<boolean>;
   release(id: string, holder: string): Promise<void>;
+  /** Let go of every run's lease, whoever holds it; returns how many were held. */
+  releaseAll(): Promise<number>;
 
   /** Shows, deleted ones included (they are marked, never erased, so history keeps their names). */
   listShows(): Promise<Show[]>;
