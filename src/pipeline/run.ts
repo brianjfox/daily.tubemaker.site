@@ -17,6 +17,7 @@ import { chooseStories, DEFAULT_MIN_STORIES, gatherStories } from "./gather";
 import { composeNext, joinFinal, planComposite, requestClips, waitClips } from "./composite";
 import { modeFor } from "../heygen/presenter";
 import { isLive } from "../golive";
+import { findFootage, footageCredits, footageFor, stillOverlay } from "./footage";
 import { files } from "../files/store";
 import { cachedSeries } from "../prices/cache";
 
@@ -241,7 +242,8 @@ async function nextStep(run: Run): Promise<Step | "review" | "done"> {
   if (!run.script || !run.parts) return "write";
   if (run.mode === "composite") {
     const clips = run.clips;
-    if (!clips || !run.pictures || (!run.video && run.pictures.some((p) => !p.imageId))) return "pictures";
+    // The search for stock video and photos is part of preparing the pictures; it comes before they are drawn.
+    if (!clips || !run.pictures || (!run.video && (!run.footageDone || run.pictures.some((p) => !p.imageId)))) return "pictures";
     if (!run.video) {
       if (clips.some((c) => !c.raw && !c.heygenId)) return "render";
       if (clips.some((c) => !c.raw)) return "wait";
@@ -356,18 +358,27 @@ async function makePicture(run: Run, sh: ShowSnapshot, pic: Picture) {
     const index = run.parts!.findIndex((p) => p.storyId === pic.storyId);
     const part = run.parts![index]!;
     const story = run.chosen?.find((x) => x.id === pic.storyId);
-    const input: GraphicInput = { headline: part.headline, label: story?.sources[0]?.outlet ?? "AI news" };
-    // A show with stock charts off always gets the headline card (FR-37).
-    if (part.ticker && sh.charts) {
-      const d = await chartData(run, part.ticker);
-      if (d.series) input.series = d.series;
-      if (d.problem) input.chartProblem = d.problem;
+    // A stock photo found for this story takes the graphic box (src/pipeline/footage.ts).
+    const still = footageFor(run, pic.storyId, "still");
+    const photo = still?.imageId ? await stillOverlay(still.imageId) : undefined;
+    if (photo) {
+      pic.graphic = "photo";
+      pic.ticker = undefined;
+      overlay = photo;
+    } else {
+      const input: GraphicInput = { headline: part.headline, label: story?.sources[0]?.outlet ?? "AI news" };
+      // A show with stock charts off always gets the headline card (FR-37).
+      if (part.ticker && sh.charts) {
+        const d = await chartData(run, part.ticker);
+        if (d.series) input.series = d.series;
+        if (d.problem) input.chartProblem = d.problem;
+      }
+      const g = graphicFor(input);
+      pic.graphic = g.kind;
+      pic.ticker = g.kind === "chart" ? input.series!.ticker : undefined;
+      if (g.warning) pic.warning = g.warning;
+      overlay = g.svg;
     }
-    const g = graphicFor(input);
-    pic.graphic = g.kind;
-    pic.ticker = g.kind === "chart" ? input.series!.ticker : undefined;
-    if (g.warning) pic.warning = g.warning;
-    overlay = g.svg;
   } else pic.graphic = "none";
   let png: Uint8Array;
   try {
@@ -375,7 +386,12 @@ async function makePicture(run: Run, sh: ShowSnapshot, pic: Picture) {
   } catch (e) {
     if (!overlay) throw new PlainError("The background picture could not be drawn. Choose another background in Settings, then press Retry.", "background");
     png = await scenePng(bg, pic.preset as PresetName);
+    const hadPhoto = pic.graphic === "photo";
     pic.graphic = "none";
+    if (hadPhoto) {
+      const f = footageFor(run, pic.storyId, "still");
+      if (f) Object.assign(f, { kind: "none", note: "The photo could not be drawn on the scene picture." });
+    }
     pic.warning = `${pic.warning ? `${pic.warning} ` : ""}The graphic could not be drawn, so the scene shows the background alone.`;
   }
   pic.imageId = await store.saveImage("scene", "image/png", png, clock.now().toISOString());
@@ -383,6 +399,13 @@ async function makePicture(run: Run, sh: ShowSnapshot, pic: Picture) {
     const n = run.parts!.findIndex((p) => p.storyId === pic.storyId) + 1;
     run.warnings = [...(run.warnings ?? []), `Story ${n}: ${pic.warning}`];
   }
+}
+
+/** The description as posted: the episode's own, then where the stock video and photos came from (YouTube allows 5,000 characters). */
+export function describeWithCredits(run: Run): string {
+  const credits = footageCredits(run);
+  const own = run.description ?? "";
+  return credits && own.length + credits.length + 2 <= 5000 ? `${own}\n\n${credits}` : own;
 }
 
 type StepFn = (run: Run) => Promise<void | "stop" | "later" | "again">;
@@ -581,8 +604,11 @@ const STEP_FNS: Record<Step, StepFn> = {
       await store.saveRun(run);
       const before = new Date(clock.now().getTime() - KEEP_PICTURES_DAYS * 86400_000).toISOString();
       await store.pruneImages("scene", before).catch(() => 0);
+      await store.pruneImages("footage", before).catch(() => 0);
     }
     if (!run.pictures) return;
+    // Stock video and photos for some stories, one search per turn (src/pipeline/footage.ts), before the pictures are drawn.
+    if (run.mode === "composite" && !run.footageDone && (await findFootage(run, sh)) === "again") return "again";
     const pic = run.pictures.find((p) => !p.imageId);
     if (!pic) return;
     // On Cloudflare one tick makes one picture over all runs; the rest wait for the next tick.
@@ -744,7 +770,7 @@ const STEP_FNS: Record<Step, StepFn> = {
     run.postingStartedAt = clock.now().toISOString();
     await store.saveRun(run);
     try {
-      const { videoId } = await services().youtube.upload({ videoUrl: run.video!.url, ...(run.video!.filePath ? { filePath: run.video!.filePath } : {}), title: run.title!, description: run.description!, privacy, runId: run.id });
+      const { videoId } = await services().youtube.upload({ videoUrl: run.video!.url, ...(run.video!.filePath ? { filePath: run.video!.filePath } : {}), title: run.title!, description: describeWithCredits(run), privacy, runId: run.id });
       run.youtube = { videoId, url: `https://www.youtube.com/watch?v=${videoId}`, privacy, postedAt: clock.now().toISOString() };
     } catch (e) {
       // The upload may have reached YouTube even though its answer was lost: the next turn checks the channel first.
@@ -883,7 +909,7 @@ export async function startOver(id: string): Promise<Run> {
   if (run.youtube) throw new ActionError("This episode is already on YouTube. Use Run now for a new one.");
   if (!["failed", "needs_attention", "rejected", "skipped"].includes(run.status) || isRunning(id))
     throw new ActionError(`Start over is only for failed, rejected, skipped or flagged episodes.`);
-  for (const k of ["stories", "olderStories", "found", "chosen", "proceedWithFew", "script", "parts", "signOn", "signOff", "scenes", "pictures", "lookUsed", "warnings", "scriptWords", "writing", "title", "description", "heygen", "video", "error", "failedStep", "approvedAt", "skippedReason", "sourceProblems", "postingStartedAt", "mode", "presenterMode", "clips", "fallbackNote"] as const)
+  for (const k of ["stories", "olderStories", "found", "chosen", "proceedWithFew", "script", "parts", "signOn", "signOff", "scenes", "pictures", "lookUsed", "warnings", "scriptWords", "writing", "title", "description", "heygen", "video", "error", "failedStep", "approvedAt", "skippedReason", "sourceProblems", "postingStartedAt", "mode", "presenterMode", "clips", "fallbackNote", "footage", "footageDone"] as const)
     delete (run as any)[k];
   files.removeEpisode(id, "all");
   run.attemptStartedAt = clock.now().toISOString();
@@ -1012,6 +1038,7 @@ export async function deleteEpisode(id: string, confirm: boolean): Promise<{ id:
     const again = deleteInfo(run, await today());
     if (!again.allowed) throw new ActionError(again.message, 409);
     for (const pic of run.pictures ?? []) if (pic.imageId) await store.deleteImage(pic.imageId);
+    for (const f of run.footage ?? []) if (f.imageId) await store.deleteImage(f.imageId);
     // Its video files go too (FR-65); saved sign-on and sign-off clips stay for other episodes.
     files.removeEpisode(id, "all");
     await store.forgetRun(summarize(run), clock.now().toISOString());

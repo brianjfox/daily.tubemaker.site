@@ -904,6 +904,18 @@ export function SettingsPage(v: SettingsView) {
                 ending={v.secretEndings?.priceApiKey} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.priceApiKey ?? false}
                 hint="For stock charts on stories about listed companies. Without it those stories get a headline card."
               />
+              <SecretField
+                name="pixabayKey"
+                label="Pixabay key (stock video and photos, free)"
+                ending={v.secretEndings?.pixabayKey} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.pixabayKey ?? false}
+                hint="For a video clip on some stories (each show sets how many). Free at pixabay.com/api/docs. One of the two keys is enough."
+              />
+              <SecretField
+                name="pexelsKey"
+                label="Pexels key (stock video and photos, optional)"
+                ending={v.secretEndings?.pexelsKey} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.pexelsKey ?? false}
+                hint="A second library, searched before Pixabay when its key is saved. From pexels.com/api, when Pexels is giving out keys."
+              />
             </div>
             <div>
               <SecretField name="googleClientId" label="Google sign-in client ID" ending={v.secretEndings?.googleClientId} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.googleClientId ?? false} />
@@ -942,6 +954,8 @@ export function SettingsPage(v: SettingsView) {
           <TestButton service="youtube" label="Test YouTube" />
           <TestButton service="email" label="Test email" />
           <TestButton service="prices" label="Test stock prices" />
+          <TestButton service="pixabay" label="Test Pixabay" />
+          <TestButton service="pexels" label="Test Pexels" />
         </div>
       </section>
       <ChangePassword fromEnvironment={v.passwordFromEnvironment ?? false} />

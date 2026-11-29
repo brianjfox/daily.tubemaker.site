@@ -7,6 +7,12 @@ import type { ClipRequest, FeedItem, HeygenRequest, PriceSeries, Services, Write
 import { pictureFaults } from "../video/pictures";
 import { media, mediaFaults } from "../compose/media";
 import { YoutubeAuthError } from "./real";
+import { svgToPng } from "../video/render";
+
+/** A small plain picture standing in for a stock photo. */
+let photo: Promise<Uint8Array> | undefined;
+const fakePhoto = () =>
+  (photo ??= svgToPng(`<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="600" height="400" fill="#3b7dd8"/><circle cx="300" cy="200" r="120" fill="#f2c46d"/></svg>`, 600));
 
 export const fakeControl = {
   newsMode: "normal" as "normal" | "empty" | "lots",
@@ -36,6 +42,17 @@ export const fakeControl = {
   /** When set, every stand-in presenter clip is this many seconds long. */
   clipSeconds: 0,
   outbox: [] as { to: string; subject: string; text: string }[],
+  /** Stock video and photos: every search made, search terms that find no video or no photo, a library that is down, and the picker's answer. */
+  footageSearches: [] as { provider: string; kind: string; term: string }[],
+  footageNoVideo: [] as RegExp[],
+  footageNoPhoto: [] as RegExp[],
+  footageDown: new Set<string>(),
+  /** What the stand-in picker answers: "first", "none", or the position to pick. */
+  footagePick: "first" as "first" | "none" | number,
+  footagePickRequests: [] as { headline: string; kind: string; previews: string[] }[],
+  footageTermsFail: false,
+  /** Length of every stand-in stock clip, in seconds. */
+  footageSeconds: 12,
   /** Every writing request, with the show's prompt, so tests can see what the writer was given. */
   writeRequests: [] as WriteRequest[],
   /** Show names whose next HeyGen request fails, to prove one show's failure does not stop another. */
@@ -73,6 +90,14 @@ export const fakeControl = {
     this.failClipsStartingWith = [];
     this.youtubeLoseAnswer = false;
     this.clipSeconds = 0;
+    this.footageSearches = [];
+    this.footageNoVideo = [];
+    this.footageNoPhoto = [];
+    this.footageDown = new Set();
+    this.footagePick = "first";
+    this.footagePickRequests = [];
+    this.footageTermsFail = false;
+    this.footageSeconds = 12;
     mediaFaults.failClips = new Set();
     mediaFaults.failOnce = true;
     mediaFaults.delayMs = 0;
@@ -212,6 +237,15 @@ export const fakeServices: Services = {
         })
         .join("\n---\n");
     },
+    async footageTerms(stories) {
+      if (fakeControl.footageTermsFail) throw new PlainError("The AI writing service had a problem (500).");
+      return stories.map((s) => s.headline.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 3).slice(0, 2).join(" "));
+    },
+    async pickFootage(req) {
+      fakeControl.footagePickRequests.push({ headline: req.headline, kind: req.kind, previews: req.previews });
+      if (fakeControl.footagePick === "none") return undefined;
+      return fakeControl.footagePick === "first" ? 0 : Math.min(fakeControl.footagePick, req.previews.length - 1);
+    },
     async test() {
       return "Stand-in writing service is working.";
     },
@@ -339,6 +373,43 @@ export const fakeServices: Services = {
       if (fakeControl.pricesDown) throw new PlainError("The stock-price service could not be reached after several tries.");
       if (!(await store.secret("priceApiKey"))) throw new PlainError("No stock-price key saved. Add the free Alpha Vantage key in Settings.");
       return "The stock-price service (stand-in) accepted the key.";
+    },
+  },
+  footage: {
+    async providers() {
+      const out: ("pexels" | "pixabay")[] = [];
+      if (await store.secret("pexelsKey")) out.push("pexels");
+      if (await store.secret("pixabayKey")) out.push("pixabay");
+      return out;
+    },
+    async search(provider, kind, term) {
+      fakeControl.footageSearches.push({ provider, kind, term });
+      if (fakeControl.footageDown.has(provider)) throw new PlainError(`${provider === "pexels" ? "Pexels" : "Pixabay"} could not be reached after several tries.`, "unreachable");
+      // Pexels stands in for the library with gaps: the "no video" and "no photo" switches apply to it; Pixabay then has something.
+      const none = (kind === "video" ? fakeControl.footageNoVideo : fakeControl.footageNoPhoto).some((r) => r.test(`${provider}:${term}`));
+      if (none) return [];
+      const slug = encodeURIComponent(term.replace(/\s+/g, "-"));
+      return [1, 2, 3].map((n) => ({
+        provider,
+        id: `${provider}-${kind}-${slug}-${n}`,
+        kind,
+        url: `https://${provider}.example/${kind}/${slug}-${n}.${kind === "video" ? "mp4" : "png"}`,
+        preview: `https://${provider}.example/preview/${slug}-${n}.jpg`,
+        pageUrl: `https://${provider}.example/${kind}/${slug}-${n}`,
+        credit: `${provider === "pexels" ? "Pat" : "Robin"} Maker ${n}`,
+        ...(kind === "video" ? { seconds: fakeControl.footageSeconds, width: 1920, height: 1080 } : { width: 1200, height: 800 }),
+      }));
+    },
+    async download(_url, path) {
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(path, JSON.stringify({ fake: "footage", durationSec: fakeControl.footageSeconds, width: 1920, height: 1080 }));
+    },
+    async fetchPhoto() {
+      return fakePhoto();
+    },
+    async test(provider) {
+      if (!(await store.secret(provider === "pexels" ? "pexelsKey" : "pixabayKey"))) throw new PlainError(`No ${provider === "pexels" ? "Pexels" : "Pixabay"} key saved. Add the free key in Settings.`);
+      return `${provider === "pexels" ? "Pexels" : "Pixabay"} (stand-in) accepted the key.`;
     },
   },
   mail: {

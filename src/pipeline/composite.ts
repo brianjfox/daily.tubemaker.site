@@ -23,6 +23,7 @@ import { media } from "../compose/media";
 import { MediaError } from "../compose/ffmpeg";
 import type { PresetName } from "../video/presets";
 import { spokenText } from "./script";
+import { CUTAWAY_FADE, cutawayWindow, footageFor } from "./footage";
 
 /** The lower third shows from this many seconds into a story for LOWER_THIRD_SECONDS (FR-55). */
 export const LOWER_THIRD_FROM = 0.5;
@@ -197,6 +198,8 @@ export async function composeNext(run: Run): Promise<"later" | "again" | void> {
   }
   const n = clips.indexOf(c) + 1;
   const started = Date.now();
+  const stock = c.kind === "story" ? footageFor(run, c.storyId, "video") : undefined;
+  let withStock = false;
   try {
     const size = await sizeOf();
     const plate = await plateFor(run, c.picture);
@@ -214,6 +217,17 @@ export async function composeNext(run: Run): Promise<"later" | "again" | void> {
       writeFileSync(png, lt.png);
       lowerThird = { png, x: lt.box.x, y: lt.box.y, from: Math.min(LOWER_THIRD_FROM, dur / 4), to: Math.min(LOWER_THIRD_FROM + LOWER_THIRD_SECONDS, Math.max(dur - 0.5, LOWER_THIRD_FROM + 1)) };
     }
+    // A stock video clip found for this story fills the picture for the middle part of it; the voice goes on.
+    let cutaway;
+    if (stock?.file) {
+      const there = existsSync(stock.file);
+      const when = there ? cutawayWindow(dur, stock.seconds ?? 0) : undefined;
+      stock.from = when?.from;
+      stock.to = when?.to;
+      withStock = Boolean(when);
+      if (when) cutaway = { file: stock.file, from: when.from, to: when.to, fade: CUTAWAY_FADE };
+      else stock.note = there ? "The story is too short for its video clip, so the clip is not shown." : "The video clip's file was no longer on the disk, so the clip is not shown.";
+    }
     const out = join(files.workDir(run.id), `clip-${c.key}.mp4`);
     c.composeAttempts = (c.composeAttempts ?? 0) + 1;
     touch(run, `Composing video: clip ${n} of ${clips.length} (${clipName(c, clips)})`);
@@ -221,7 +235,7 @@ export async function composeNext(run: Run): Promise<"later" | "again" | void> {
     const preset = (PRESENTER[c.preset as PresetName] ? c.preset : "wide") as PresetName;
     let lastSave = 0;
     await media().composeClip(
-      { key: c.key, out, plate, raw: c.raw, mode: run.presenterMode!, size, place: placeInPixels(PRESENTER[preset], size), durationSec: dur, hasAudio: probe.hasAudio, ...(probe.videoCodec ? { rawCodec: probe.videoCodec } : {}), ...(lowerThird ? { lowerThird } : {}) },
+      { key: c.key, out, plate, raw: c.raw, mode: run.presenterMode!, size, place: placeInPixels(PRESENTER[preset], size), durationSec: dur, hasAudio: probe.hasAudio, ...(probe.videoCodec ? { rawCodec: probe.videoCodec } : {}), ...(lowerThird ? { lowerThird } : {}), ...(cutaway ? { cutaway } : {}) },
       (sec) => {
         if (Date.now() - lastSave < 5000) return;
         lastSave = Date.now();
@@ -236,6 +250,14 @@ export async function composeNext(run: Run): Promise<"later" | "again" | void> {
     await store.saveRun(run);
   } catch (e) {
     c.error = e instanceof Error ? e.message : String(e);
+    if (e instanceof MediaError && withStock && stock) {
+      // The stock clip may be what ffmpeg could not read: the story is composed again without it, and that try is not counted.
+      Object.assign(stock, { kind: "none", from: undefined, to: undefined, note: "The video clip could not be put into the story, so the story is shown without it." });
+      run.warnings = [...(run.warnings ?? []), `${clipName(c, clips).replace(/^s/, "S")}: its video clip could not be put into the video, so it is shown without one.`];
+      c.composeAttempts = Math.max(0, (c.composeAttempts ?? 1) - 1);
+      await store.saveRun(run);
+      return "again";
+    }
     await store.saveRun(run);
     if (e instanceof MediaError) {
       if ((c.composeAttempts ?? 0) < MAX_COMPOSE_TRIES) return "again";

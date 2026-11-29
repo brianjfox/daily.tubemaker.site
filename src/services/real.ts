@@ -6,6 +6,7 @@ import { store } from "../store";
 import type { Source } from "../types";
 import { mailer } from "./mailer";
 import { realPrices } from "./prices";
+import { realFootage } from "./footage";
 import type { Choice, ClipRequest, FeedItem, HeygenRequest, HeygenService, HeygenVideo, MailService, NewsService, Services, WriterService, YoutubeService } from "./types";
 
 const UA = "DailyAINewsBot/1.0";
@@ -77,10 +78,9 @@ const apiMessage = (body: any) => String(body?.error?.message || body?.message |
  * Every failure is a WriterError with its status, a plain message and the time it took; nothing here
  * waits or tries again, so the caller decides (a run tries again on a later turn, see run.ts).
  */
-export async function askWriterOnce(prompt: string, maxTokens: number): Promise<string> {
+export async function askWriterOnce(prompt: string | unknown[], maxTokens: number, limit = writeTimeoutMs()): Promise<string> {
   const key = await store.secret("anthropicKey");
   if (!key) throw new PlainError("No key for the AI writing service. Add it in Settings.", "auth");
-  const limit = writeTimeoutMs();
   const started = Date.now();
   const secs = () => Math.round((Date.now() - started) / 100) / 10;
   const fail = (message: string, retryable: boolean, status?: number, retryAfterMs?: number) =>
@@ -123,6 +123,52 @@ export async function askWriterOnce(prompt: string, maxTokens: number): Promise<
   return text;
 }
 
+const between = (s: string) => s.replace(/<<<|>>>/g, "").replace(/\s+/g, " ").trim();
+
+/** Asks for one stock-library search phrase per story. */
+export function footageTermsPrompt(stories: { headline: string; text: string }[]): string {
+  return `A news video shows a few seconds of stock video (from a free library such as Pexels) during some of its stories. For each story below, give one search phrase of 1 to 3 plain English words naming something that can be filmed and that a stock library is sure to have, fitting the story's subject: a place, an object or an activity (for example "data center", "robot arm", "stock exchange", "doctor laptop", "wind turbines"). Never use names of companies, products or people, and never words that would have to appear as text on screen.
+The stories are between the markers, one per line, numbered.
+<<<STORIES
+${stories.map((s, i) => `${i + 1}. ${between(s.headline)}: ${between(s.text).slice(0, 300)}`).join("\n")}
+STORIES>>>
+Answer with JSON only, in this shape, one phrase per story in the same order: {"terms":["phrase for story 1","phrase for story 2"]}`;
+}
+
+/** The phrases from the answer; a missing or unusable one is "" (the caller then makes its own). */
+export function parseFootageTerms(text: string, count: number): string[] {
+  let terms: unknown[] = [];
+  try {
+    const parsed = JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] || "{}");
+    if (Array.isArray(parsed.terms)) terms = parsed.terms;
+  } catch {}
+  return Array.from({ length: count }, (_, i) => {
+    const t = typeof terms[i] === "string" ? (terms[i] as string) : "";
+    return t.replace(/[^\p{L}\p{N} '-]/gu, " ").replace(/\s+/g, " ").trim().split(" ").slice(0, 4).join(" ").slice(0, 60);
+  });
+}
+
+/** Asks which preview picture fits a story, preferring ones with no words on them. */
+export function pickFootagePrompt(req: { headline: string; text: string; kind: "video" | "photo"; previews: string[] }): string {
+  const what = req.kind === "video" ? "stock video clips (each picture above is a frame from one clip)" : "stock photos";
+  return `Above are ${req.previews.length} numbered ${what}. One of them will be shown in a news video during the story between the markers, while the presenter reads it.
+<<<STORY
+${between(req.headline)}: ${between(req.text).slice(0, 600)}
+STORY>>>
+Choose the one that fits the story's subject best and would not mislead a viewer. Strongly prefer one with no words, captions, subtitles, logos, watermarks or brand names visible in it; choose one with visible words only when no other fits. Do not choose one that shows a recognizable real person, something unsuitable for a general audience, or something unrelated to the story. If none fits, answer 0.
+Answer with JSON only, in this shape: {"pick": 2, "text": false}  ("pick" is the picture's number, or 0 for none; "text" says whether words are visible in the picked one.)`;
+}
+
+/** The picked position (from 0), or undefined for none or an unreadable answer. */
+export function parseFootagePick(text: string, count: number): number | undefined {
+  try {
+    const n = Number(JSON.parse(/\{[\s\S]*\}/.exec(text)?.[0] || "{}").pick);
+    return Number.isInteger(n) && n >= 1 && n <= count ? n - 1 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** For short requests from the dashboard (source suggestions): a few quick tries. */
 async function askWriter(prompt: string, maxTokens: number) {
   return withRetry(
@@ -163,6 +209,17 @@ Answer with JSON only, in this shape: {"feeds":[{"name":"Outlet name","url":"htt
     } catch {
       throw new PlainError("The AI writing service did not answer with a list of sources. Try again.");
     }
+  },
+  async footageTerms(stories) {
+    const text = await askWriterOnce(footageTermsPrompt(stories), 60 * stories.length + 200, 45_000);
+    return parseFootageTerms(text, stories.length);
+  },
+  async pickFootage(req) {
+    // The preview pictures are read by the service from their web addresses, each after its number.
+    const content: unknown[] = [];
+    req.previews.forEach((url, i) => content.push({ type: "text", text: `Picture ${i + 1}:` }, { type: "image", source: { type: "url", url } }));
+    content.push({ type: "text", text: pickFootagePrompt(req) });
+    return parseFootagePick(await askWriterOnce(content, 200, 45_000), req.previews.length);
   },
   async test() {
     const key = await store.secret("anthropicKey");
@@ -634,4 +691,4 @@ export const realMail: MailService = {
   },
 };
 
-export const realServices: Services = { news: realNews, writer: realWriter, heygen: realHeygen, youtube: realYoutube, mail: realMail, prices: realPrices };
+export const realServices: Services = { news: realNews, writer: realWriter, heygen: realHeygen, youtube: realYoutube, mail: realMail, prices: realPrices, footage: realFootage };

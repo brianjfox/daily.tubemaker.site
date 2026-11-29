@@ -33,5 +33,5 @@ export interface Storage {
   pruneImages(kind: ImageKind, beforeIso: string): Promise<number>;
 }
 
-export type ImageKind = "background" | "scene";
+export type ImageKind = "background" | "scene" | "footage";
 export type StoredImage = { id: string; kind: ImageKind; mime: string; bytes: Uint8Array; createdAt: string };

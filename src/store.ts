@@ -271,6 +271,8 @@ export const SECRET_NAMES = [
   "googleClientSecret",
   "youtubeRefreshToken",
   "priceApiKey",
+  "pexelsKey",
+  "pixabayKey",
 ] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
 
