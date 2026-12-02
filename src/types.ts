@@ -78,6 +78,11 @@ export const SettingsSchema = z.object({
   monthlyVideoLimit: z.number().min(0).default(0), // 0 = no limit
   costPerMinute: z.number().min(0).default(2.31),
   alertEmail: z.string().trim().default(""),
+  /**
+   * A proxy for web video (Settings, Video proxy): sites that turn this server away, as YouTube
+   * does, are asked again through it. Empty means none.
+   */
+  videoProxy: z.string().trim().max(300).regex(/^((https?|socks4a?|socks5h?):\/\/[^\s/]+\/?)?$/i, "must be an address such as socks5h://127.0.0.1:1055 or http://name:password@host:8080").default(""),
   sources: z.array(SourceSchema).default(DEFAULT_SOURCES).transform(fixMovedFeeds),
   signOn: Message("The sign-on message").default(DEFAULT_SIGN_ON),
   signOff: Message("The sign-off message").default(DEFAULT_SIGN_OFF),

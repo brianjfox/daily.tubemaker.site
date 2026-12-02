@@ -78,12 +78,27 @@ export const isRefused = (host: string) => {
   if (until && until < Date.now()) refused.delete(name);
   return refused.has(name);
 };
-export const forgetRefusals = () => refused.clear();
+/** Sites that turned the proxy away too. */
+const proxyRefused = new Map<string, number>();
+const isProxyRefused = (host: string) => {
+  const name = siteName(host);
+  const until = proxyRefused.get(name);
+  if (until && until < Date.now()) proxyRefused.delete(name);
+  return proxyRefused.has(name);
+};
+export const forgetRefusals = () => (refused.clear(), proxyRefused.clear());
+/** The proxy from Settings, for sites that turn this server away; "" when none is set. */
+const proxyAddress = async () => (await store.settings()).videoProxy ?? "";
+/** A proxy address without its name and password, for messages and the log. */
+export const proxyName = (proxy: string) => proxy.replace(/\/\/[^@/]*@/, "//");
+/** Whether yt-dlp's complaint means the proxy itself could not be reached or would not serve. */
+export const proxyFailed = (err: string) => /proxy|socks|connection refused|\[Errno 111\]/i.test(err);
 /** The site that refused: YouTube when the page only embeds a YouTube video, else the page's own site. */
 export const refuser = (err: string, pageUrl: string) => (/\[youtube(:\w+)?\]/i.test(err) ? "youtube.com" : hostOf(pageUrl));
 /** Why a site's videos were left out, for the owner. YouTube's sign-in is a viewer's, which the publishing connection is not. */
-export function refusalNote(site: string, n: number): string {
+export function refusalNote(site: string, n: number, viaProxy = false): string {
   const what = `so the ${n === 1 ? "video" : `${n} videos`} found there could not be used`;
+  if (viaProxy) return `${site} turns away both this server and the video proxy set in Settings, ${what}`;
   if (site === "YouTube")
     return `YouTube will not let this server watch its videos: it takes the server for a robot and asks for a viewer's sign-in. The app's YouTube connection does not count for this, because it only allows publishing to your channel, ${what}`;
   return `${site} turns this server away (it asks for a sign-in), ${what}`;
@@ -220,11 +235,44 @@ function why(err: string): string {
   return line.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?/, "").replace(/\.$/, "").slice(0, 160) || "no reason given";
 }
 
+type Reached = { r: { code: number | null; out: string; err: string }; refused?: string; proxyDown?: boolean };
+
+/**
+ * Run yt-dlp for a page: straight from this server, and when the site turns the server away and
+ * Settings has a video proxy, again through the proxy. A site known to turn the server away is
+ * asked through the proxy at once. "refused" names the site when no way in worked.
+ */
+async function reach(args: string[], pageUrl: string, timeoutMs: number): Promise<Reached> {
+  const proxy = await proxyAddress();
+  if (!(proxy && isRefused(hostOf(pageUrl)))) {
+    const r = await run(args, timeoutMs);
+    if (r.code === 0 || !refusedServer(r.err)) return { r };
+    const site = refuser(r.err, pageUrl);
+    refused.set(siteName(site), Date.now() + REFUSED_MS);
+    log.info(`web video: ${siteName(site)} turned this server away (it asks for a viewer's sign-in)${proxy ? "; asking through the video proxy" : ""}`);
+    if (!proxy || isProxyRefused(site)) return { r, refused: site };
+  } else if (isProxyRefused(hostOf(pageUrl))) return { r: { code: 1, out: "", err: "" }, refused: hostOf(pageUrl) };
+  const r = await run(["--proxy", proxy, ...args], timeoutMs);
+  if (r.code === 0) return { r };
+  if (refusedServer(r.err)) {
+    const site = refuser(r.err, pageUrl);
+    proxyRefused.set(siteName(site), Date.now() + REFUSED_MS);
+    log.info(`web video: ${siteName(site)} turned the video proxy away too`);
+    return { r, refused: site };
+  }
+  if (proxyFailed(r.err)) {
+    log.info(`web video: the video proxy ${proxyName(proxy)} did not work: ${r.err.trim().split("\n").pop()?.slice(0, 200) ?? ""}`);
+    return { r, proxyDown: true };
+  }
+  return { r };
+}
+
 /** What video a page holds; nothing when yt-dlp finds none it can read, and "refused" when the site turns this server away. */
-async function describe(pageUrl: string): Promise<{ c?: FootageCandidate; refused?: string }> {
+async function describe(pageUrl: string): Promise<{ c?: FootageCandidate; refused?: string; proxyDown?: boolean }> {
   try {
-    const r = await run(["--dump-single-json", "--no-playlist", "--skip-download", "--no-warnings", "--socket-timeout", "15", "--", pageUrl], 30_000);
-    if (r.code !== 0) return refusedServer(r.err) ? { refused: refuser(r.err, pageUrl) } : {};
+    const { r, refused, proxyDown } = await reach(["--dump-single-json", "--no-playlist", "--skip-download", "--no-warnings", "--socket-timeout", "15", "--", pageUrl], pageUrl, 30_000);
+    if (refused || proxyDown) return { refused, proxyDown };
+    if (r.code !== 0) return {};
     const c = candidateFrom(JSON.parse(r.out), pageUrl);
     return c ? { c } : {};
   } catch (e) {
@@ -279,7 +327,10 @@ export async function webReady(): Promise<string> {
  * options and then choosing one costs one search, not two.
  */
 export async function webSearch(term: string, mode: WebClipMode): Promise<Found> {
-  const k = `${mode}|${term.trim().toLowerCase()}`;
+  const proxy = await proxyAddress();
+  /** A site no way leads into now: it turned the server away, and there is no proxy or it turned that away too. */
+  const shut = (host: string) => isRefused(host) && (!proxy || isProxyRefused(host));
+  const k = `${mode}|${proxy ? "proxy" : ""}|${term.trim().toLowerCase()}`;
   const kept = found.get(k);
   if (kept && Date.now() - kept.at < CACHE_MS) return { list: kept.list, notes: kept.notes };
   await ytdlpPath();
@@ -288,7 +339,7 @@ export async function webSearch(term: string, mode: WebClipMode): Promise<Found>
   for (const q of webQueries(term, mode)) {
     // A search aimed at a site that turns this server away would only cost money.
     const aimed = /site:(youtube\.com|vimeo\.com)\s*$/.exec(q)?.[1];
-    if (aimed && isRefused(aimed)) continue;
+    if (aimed && shut(aimed)) continue;
     try {
       for (const u of await withRetry("Venice's web search", () => veniceSearch(q), 2)) if (maybeVideoPage(u) && !pages.includes(u)) pages.push(u);
     } catch (e) {
@@ -301,25 +352,24 @@ export async function webSearch(term: string, mode: WebClipMode): Promise<Found>
   const turnedAway = new Map<string, number>();
   const count = (host: string) => turnedAway.set(siteName(host), (turnedAway.get(siteName(host)) ?? 0) + 1);
   const look: string[] = [];
+  let proxyDown = false;
   for (const u of pages) {
-    if (isRefused(hostOf(u))) count(hostOf(u));
+    if (shut(hostOf(u))) count(hostOf(u));
     else if (look.length < WEB_PAGES) look.push(u);
   }
   for (let i = 0; i < look.length && out.length < FOOTAGE_RESULTS; i += POOL) {
-    const batch = look.slice(i, i + POOL).filter((u) => (isRefused(hostOf(u)) ? (count(hostOf(u)), false) : true));
+    const batch = look.slice(i, i + POOL).filter((u) => (shut(hostOf(u)) ? (count(hostOf(u)), false) : true));
     const got = await Promise.all(batch.map(describe));
     got.forEach((g, j) => {
       const host = g.refused ?? hostOf(batch[j]!);
-      if (g.refused) {
-        refused.set(siteName(host), Date.now() + REFUSED_MS);
-        count(host);
-        log.info(`web video: ${siteName(host)} turned this server away (it asks for a sign-in); its videos are left out for the next hours`);
-      }
+      if (g.refused) count(host);
+      if (g.proxyDown) proxyDown = true;
       const c = g.c;
       if (c && !out.some((x) => x.id === c.id) && (mode === "any" || reuseAllowed(c.site ?? "", c.license))) out.push(c);
     });
   }
-  const notes = [...turnedAway].map(([site, n]) => refusalNote(site, n));
+  const notes = [...turnedAway].map(([site, n]) => refusalNote(site, n, Boolean(proxy)));
+  if (proxyDown) notes.push(`The video proxy set in Settings (${proxyName(proxy)}) did not answer or did not work, so videos on sites that turn this server away could not be used`);
   const list = out.slice(0, FOOTAGE_RESULTS);
   if (found.size > 60) found.clear();
   found.set(k, { at: Date.now(), list, notes });
@@ -331,15 +381,14 @@ export async function webDownload(pageUrl: string, path: string): Promise<void> 
   if (!/^https?:\/\//i.test(pageUrl)) throw new PlainError("The video's address is not a web address.");
   rmSync(path, { force: true });
   const ffmpegDir = config.ffmpeg.includes("/") ? ["--ffmpeg-location", dirname(config.ffmpeg)] : [];
-  const r = await run(
+  const { r, proxyDown } = await reach(
     ["--no-playlist", "--no-warnings", "--no-progress", "--no-part", "--force-overwrites", "--socket-timeout", "20", "--max-filesize", `${Math.round(MAX_VIDEO_BYTES / 1048576)}M`, "-f", "bv*[height<=1080][ext=mp4]/bv*[height<=1080]/b[height<=1080]/b", ...ffmpegDir, "-o", path, "--", pageUrl],
+    pageUrl,
     240_000,
   );
   if (r.code === null) throw new PlainError("The web video took too long to download.");
-  if (r.code !== 0) {
-    if (refusedServer(r.err)) refused.set(siteName(refuser(r.err, pageUrl)), Date.now() + REFUSED_MS);
-    throw new PlainError(`The web video could not be downloaded: ${why(r.err)}.`);
-  }
+  if (proxyDown) throw new PlainError("The web video could not be downloaded: the video proxy set in Settings did not answer or did not work.");
+  if (r.code !== 0) throw new PlainError(`The web video could not be downloaded: ${why(r.err)}.`);
   if (!existsSync(path)) throw new PlainError(`The web video is more than the ${Math.round(MAX_VIDEO_BYTES / 1048576)} MB allowed.`);
   if (statSync(path).size < 1000) {
     rmSync(path, { force: true });

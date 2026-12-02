@@ -395,6 +395,22 @@ describe("pages, password and secrets", () => {
     expect((await call("GET", "/settings")).text).toMatch(/(Re)?[cC]onnect YouTube/);
   });
 
+  test("the video proxy address is saved, shown on the Settings page, and checked", async () => {
+    const { call } = await fresh();
+    expect((await store.settings()).videoProxy).toBe("");
+    expect((await call("PUT", "/api/settings", { videoProxy: " socks5h://127.0.0.1:1055 " })).status).toBe(200);
+    expect((await store.settings()).videoProxy).toBe("socks5h://127.0.0.1:1055");
+    expect((await call("GET", "/settings")).text).toContain('value="socks5h://127.0.0.1:1055"');
+    for (const bad of ["127.0.0.1:1055", "ftp://host:21", "socks5://host:1080/some path"]) {
+      const r = await call("PUT", "/api/settings", { videoProxy: bad });
+      expect(r.status).toBe(400);
+      expect(r.json.error).toContain("videoProxy must be an address such as socks5h://127.0.0.1:1055");
+    }
+    expect((await call("PUT", "/api/settings", { videoProxy: "http://me:secret@proxy.example.com:8080" })).status).toBe(200);
+    await call("PUT", "/api/settings", { videoProxy: "" });
+    expect((await store.settings()).videoProxy).toBe("");
+  });
+
   test("AC-19: each Test button reports success or a clear failure", async () => {
     const { call } = await fresh({ alertEmail: "owner@example.com" });
     for (const s of ["news", "writer", "heygen", "youtube", "email"]) {

@@ -899,6 +899,12 @@ export function SettingsPage(v: SettingsView) {
             <label for="alertEmail">Alert email</label>
             <input id="alertEmail" name="alertEmail" type="email" value={s.alertEmail} />
             <p class="hint">Gets an email when a run fails, needs attention, or waits for approval.</p>
+            <label for="videoProxy">Video proxy (optional)</label>
+            <input id="videoProxy" name="videoProxy" type="text" maxlength={300} value={s.videoProxy} placeholder="socks5h://127.0.0.1:1055" autocomplete="off" spellcheck={false} data-testid="video-proxy" />
+            <p class="hint">
+              Only for shows that take video clips from the web. YouTube and some other sites turn servers away; with a proxy address here, a site that turns this server away is asked again through
+              the proxy, and nothing else goes through it. Use socks5h://, socks5:// or http://, with a name and password in the address if the proxy needs them. Leave empty for none.
+            </p>
           </section>
           <section class="card" aria-labelledby="h-mail" id="email-server">
             <h2 id="h-mail">Email server</h2>

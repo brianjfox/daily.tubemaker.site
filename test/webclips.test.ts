@@ -7,7 +7,7 @@ import { episode, fakeControl, fresh, store, waitIdle } from "./helpers";
 import { cutArgs } from "../src/compose/media";
 import { WEB_FRAMES, WEB_PART_SECONDS, webPhrase } from "../src/pipeline/footage";
 import { pickMomentPrompt } from "../src/services/real";
-import { candidateFrom, maybeVideoPage, refusalNote, refusedServer, refuser, reuseAllowed, siteName, webQueries } from "../src/services/webclips";
+import { candidateFrom, maybeVideoPage, proxyFailed, proxyName, refusalNote, refusedServer, refuser, reuseAllowed, siteName, webQueries } from "../src/services/webclips";
 import { ShowFieldsSchema } from "../src/show-types";
 import type { Run } from "../src/types";
 
@@ -73,6 +73,12 @@ describe("web video: the rules", () => {
     expect(refuser("ERROR: [youtube] abc: Sign in to confirm you’re not a bot.", "https://www.freepressjournal.in/world/a-story")).toBe("youtube.com");
     expect(refuser("ERROR: [vimeo] 95152526: The web client only works when logged-in.", "https://vimeo.com/95152526")).toBe("vimeo.com");
     expect(refusalNote("YouTube", 6)).toContain("only allows publishing to your channel, so the 6 videos found there could not be used");
+    expect(refusalNote("YouTube", 2, true)).toBe("YouTube turns away both this server and the video proxy set in Settings, so the 2 videos found there could not be used");
+    // The proxy's name and password never reach a message or the log.
+    expect(proxyName("http://me:secret@proxy.example.com:8080")).toBe("http://proxy.example.com:8080");
+    expect(proxyName("socks5h://127.0.0.1:1055")).toBe("socks5h://127.0.0.1:1055");
+    expect(proxyFailed("ERROR: [youtube] abc: Unable to download API page: ('Unable to connect to proxy', ...)")).toBe(true);
+    expect(proxyFailed("ERROR: Unsupported URL: https://cvn.com/clips/52")).toBe(false);
     expect(refusalNote("Vimeo", 1)).toBe("Vimeo turns this server away (it asks for a sign-in), so the video found there could not be used");
     expect(refusedServer("ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot challenge")).toBe(false);
     expect(siteName("m.youtube.com")).toBe("YouTube");

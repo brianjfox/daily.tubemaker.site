@@ -622,6 +622,7 @@ export function createApp() {
         timeoutMinutes: Number(str("timeoutMinutes")),
         ...(b.videoSize !== undefined ? { videoSize: str("videoSize") } : {}),
         alertEmail: str("alertEmail"),
+        ...(b.videoProxy !== undefined ? { videoProxy: str("videoProxy") } : {}),
         // The email server (a form without these fields leaves it as it is).
         ...(b.smtpHost !== undefined
           ? { smtpHost: str("smtpHost"), smtpPort: Number(str("smtpPort") || 587), smtpSecurity: str("smtpSecurity") || "starttls", smtpUser: str("smtpUser"), mailFrom: str("mailFrom") }
