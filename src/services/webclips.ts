@@ -19,7 +19,7 @@ import type { FootageCandidate, WebClipMode } from "./types";
 /** Web videos longer than this are not considered (the whole file is downloaded to find its best part). */
 export const MAX_WEB_SECONDS = 600;
 /** How many found pages are looked into per search, and how many at once. */
-export const WEB_PAGES = 8;
+export const WEB_PAGES = 10;
 const POOL = 4;
 
 /** Sites that publish only video free to reuse (public domain or a free licence of their own). */
@@ -52,14 +52,39 @@ export function webQueries(term: string, mode: WebClipMode): string[] {
   const t = term.trim().slice(0, 100);
   if (mode === "reuse")
     return [`${t} video (site:commons.wikimedia.org OR site:nasa.gov OR site:dvidshub.net OR site:archive.org)`, `${t} creative commons video site:youtube.com`];
-  return [`${t} short video`, `${t} shorts site:youtube.com`];
+  // A general search finds few pages that are one video, so the video sites are asked for by name.
+  return [`${t} video`, `${t} site:dailymotion.com`, `${t} site:youtube.com`];
 }
+
+/** Sites whose pages are search results or shops for stock video, never one video that can be read. */
+const NOT_VIDEO_SITES = ["gettyimages.com", "istockphoto.com", "shutterstock.com", "stock.adobe.com", "vecteezy.com", "freepik.com", "magnific.com", "storyblocks.com", "pond5.com", "envato.com", "depositphotos.com", "dreamstime.com", "alamy.com"];
+
+const SITE_NAMES: Record<string, string> = { "youtube.com": "YouTube", "youtu.be": "YouTube", "vimeo.com": "Vimeo", "tiktok.com": "TikTok", "instagram.com": "Instagram", "facebook.com": "Facebook", "x.com": "X", "twitter.com": "X" };
+/** The site's main name, for messages: "YouTube" for www.youtube.com, else its host. */
+export const siteName = (host: string) => Object.entries(SITE_NAMES).find(([h]) => host === h || host.endsWith(`.${h}`))?.[1] ?? host;
+
+/** Whether yt-dlp's complaint means the site turns this server away (it wants a sign-in or takes it for a robot). */
+export const refusedServer = (err: string) => /sign in to confirm|not a bot|only works when logged-in|log ?in required|login required|use --cookies/i.test(err);
+
+/**
+ * Sites that turned this server away, and until when they are left alone: asking again only costs
+ * time, and the answer changes only when the server gets a way in (see the README).
+ */
+const refused = new Map<string, number>();
+const REFUSED_MS = 6 * 3600_000;
+export const isRefused = (host: string) => {
+  const name = siteName(host);
+  const until = refused.get(name);
+  if (until && until < Date.now()) refused.delete(name);
+  return refused.has(name);
+};
+export const forgetRefusals = () => refused.clear();
 
 /** Pages that cannot be one video: search pages, channels, playlists and the like. */
 export function maybeVideoPage(url: string): boolean {
   if (!/^https?:\/\//i.test(url)) return false;
   const host = hostOf(url);
-  if (!host) return false;
+  if (!host || onSite(host, NOT_VIDEO_SITES)) return false;
   let path = "";
   try {
     path = new URL(url).pathname;
@@ -67,6 +92,9 @@ export function maybeVideoPage(url: string): boolean {
     return false;
   }
   if (onSite(host, ["youtube.com"])) return /^\/(watch|shorts\/|embed\/)/.test(path);
+  if (onSite(host, ["dailymotion.com"])) return path.startsWith("/video/");
+  if (onSite(host, ["vimeo.com"])) return /^\/\d+/.test(path);
+  if (onSite(host, ["pexels.com", "pixabay.com"])) return /^\/(video|videos)\/[^/]+-\d+\/?$/.test(path);
   if (onSite(host, ["commons.wikimedia.org"])) return /\/wiki\/File:.+\.(webm|ogv|mp4|mov)$/i.test(decodeURIComponent(path));
   if (onSite(host, ["archive.org"])) return path.startsWith("/details/");
   return !/\/(search|results|playlist|channel|user|tag|tags|category|login)(\/|$)/i.test(path) && path !== "/";
@@ -177,21 +205,22 @@ async function run(args: string[], timeoutMs: number): Promise<{ code: number | 
 /** yt-dlp's last line of complaint, in plain words. */
 function why(err: string): string {
   const line = err.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("ERROR")).pop() ?? err.trim().split("\n").pop() ?? "";
-  if (/sign in to confirm|not a bot|429|rate.?limit/i.test(line)) return "the site refused the download from this server (it asks for a sign-in or limits requests)";
+  if (refusedServer(line) || /429|rate.?limit/i.test(line)) return "the site refused the download from this server (it asks for a sign-in or limits requests)";
   if (/private|members-only|login required|age/i.test(line)) return "the video is not open to everyone";
   if (/unsupported url|no video|unable to extract/i.test(line)) return "no video could be read from the page";
   return line.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?/, "").replace(/\.$/, "").slice(0, 160) || "no reason given";
 }
 
-/** What video a page holds, or undefined when yt-dlp finds none it can read. */
-async function describe(pageUrl: string): Promise<FootageCandidate | undefined> {
+/** What video a page holds; nothing when yt-dlp finds none it can read, and "refused" when the site turns this server away. */
+async function describe(pageUrl: string): Promise<{ c?: FootageCandidate; refused?: boolean }> {
   try {
     const r = await run(["--dump-single-json", "--no-playlist", "--skip-download", "--no-warnings", "--socket-timeout", "15", "--", pageUrl], 30_000);
-    if (r.code !== 0) return undefined;
-    return candidateFrom(JSON.parse(r.out), pageUrl);
+    if (r.code !== 0) return refusedServer(r.err) ? { refused: true } : {};
+    const c = candidateFrom(JSON.parse(r.out), pageUrl);
+    return c ? { c } : {};
   } catch (e) {
     if (e instanceof PlainError) throw e;
-    return undefined;
+    return {};
   }
 }
 
@@ -227,7 +256,8 @@ async function veniceSearch(query: string): Promise<string[]> {
 }
 
 const CACHE_MS = 20 * 60_000;
-const found = new Map<string, { at: number; list: FootageCandidate[] }>();
+type Found = { list: FootageCandidate[]; notes: string[] };
+const found = new Map<string, { at: number } & Found>();
 
 /** Whether web video can be searched now: "" when it can, or why not. */
 export async function webReady(): Promise<string> {
@@ -239,14 +269,17 @@ export async function webReady(): Promise<string> {
  * Videos on the web for a search phrase. A search is kept for 20 minutes, so looking at a story's
  * options and then choosing one costs one search, not two.
  */
-export async function webSearch(term: string, mode: WebClipMode): Promise<FootageCandidate[]> {
+export async function webSearch(term: string, mode: WebClipMode): Promise<Found> {
   const k = `${mode}|${term.trim().toLowerCase()}`;
   const kept = found.get(k);
-  if (kept && Date.now() - kept.at < CACHE_MS) return kept.list;
+  if (kept && Date.now() - kept.at < CACHE_MS) return { list: kept.list, notes: kept.notes };
   await ytdlpPath();
   const pages: string[] = [];
   let problem: unknown;
   for (const q of webQueries(term, mode)) {
+    // A search aimed at a site that turns this server away would only cost money.
+    const aimed = /site:(youtube\.com|vimeo\.com)\s*$/.exec(q)?.[1];
+    if (aimed && isRefused(aimed)) continue;
     try {
       for (const u of await withRetry("Venice's web search", () => veniceSearch(q), 2)) if (maybeVideoPage(u) && !pages.includes(u)) pages.push(u);
     } catch (e) {
@@ -254,16 +287,34 @@ export async function webSearch(term: string, mode: WebClipMode): Promise<Footag
     }
   }
   if (!pages.length && problem) throw problem;
-  const look = pages.slice(0, WEB_PAGES);
   const out: FootageCandidate[] = [];
-  for (let i = 0; i < look.length; i += POOL) {
-    const got = await Promise.all(look.slice(i, i + POOL).map(describe));
-    for (const c of got) if (c && !out.some((x) => x.id === c.id) && (mode === "any" || reuseAllowed(c.site ?? "", c.license))) out.push(c);
+  /** How many found videos were on each site that turned this server away. */
+  const turnedAway = new Map<string, number>();
+  const count = (host: string) => turnedAway.set(siteName(host), (turnedAway.get(siteName(host)) ?? 0) + 1);
+  const look: string[] = [];
+  for (const u of pages) {
+    if (isRefused(hostOf(u))) count(hostOf(u));
+    else if (look.length < WEB_PAGES) look.push(u);
   }
+  for (let i = 0; i < look.length && out.length < FOOTAGE_RESULTS; i += POOL) {
+    const batch = look.slice(i, i + POOL).filter((u) => (isRefused(hostOf(u)) ? (count(hostOf(u)), false) : true));
+    const got = await Promise.all(batch.map(describe));
+    got.forEach((g, j) => {
+      const host = hostOf(batch[j]!);
+      if (g.refused) {
+        refused.set(siteName(host), Date.now() + REFUSED_MS);
+        count(host);
+        log.info(`web video: ${siteName(host)} turned this server away (it asks for a sign-in); its videos are left out for the next hours`);
+      }
+      const c = g.c;
+      if (c && !out.some((x) => x.id === c.id) && (mode === "any" || reuseAllowed(c.site ?? "", c.license))) out.push(c);
+    });
+  }
+  const notes = [...turnedAway].map(([site, n]) => `${site} turns this server away (it asks for a sign-in), so the ${n === 1 ? "video" : `${n} videos`} found there could not be used`);
   const list = out.slice(0, FOOTAGE_RESULTS);
   if (found.size > 60) found.clear();
-  found.set(k, { at: Date.now(), list });
-  return list;
+  found.set(k, { at: Date.now(), list, notes });
+  return { list, notes };
 }
 
 /** Download a page's video to a file: an MP4 no larger than full HD when the site offers one. */
@@ -272,11 +323,14 @@ export async function webDownload(pageUrl: string, path: string): Promise<void> 
   rmSync(path, { force: true });
   const ffmpegDir = config.ffmpeg.includes("/") ? ["--ffmpeg-location", dirname(config.ffmpeg)] : [];
   const r = await run(
-    ["--no-playlist", "--no-warnings", "--no-part", "--force-overwrites", "--socket-timeout", "20", "--max-filesize", `${Math.round(MAX_VIDEO_BYTES / 1048576)}M`, "-f", "bv*[height<=1080][ext=mp4]/bv*[height<=1080]/b[height<=1080]/b", ...ffmpegDir, "-o", path, "--", pageUrl],
+    ["--no-playlist", "--no-warnings", "--no-progress", "--no-part", "--force-overwrites", "--socket-timeout", "20", "--max-filesize", `${Math.round(MAX_VIDEO_BYTES / 1048576)}M`, "-f", "bv*[height<=1080][ext=mp4]/bv*[height<=1080]/b[height<=1080]/b", ...ffmpegDir, "-o", path, "--", pageUrl],
     240_000,
   );
   if (r.code === null) throw new PlainError("The web video took too long to download.");
-  if (r.code !== 0) throw new PlainError(`The web video could not be downloaded: ${why(r.err)}.`);
+  if (r.code !== 0) {
+    if (refusedServer(r.err)) refused.set(siteName(hostOf(pageUrl)), Date.now() + REFUSED_MS);
+    throw new PlainError(`The web video could not be downloaded: ${why(r.err)}.`);
+  }
   if (!existsSync(path)) throw new PlainError(`The web video is more than the ${Math.round(MAX_VIDEO_BYTES / 1048576)} MB allowed.`);
   if (statSync(path).size < 1000) {
     rmSync(path, { force: true });

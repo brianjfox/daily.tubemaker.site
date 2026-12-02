@@ -5,9 +5,9 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { episode, fakeControl, fresh, store, waitIdle } from "./helpers";
 import { cutArgs } from "../src/compose/media";
-import { WEB_FRAMES, WEB_PART_SECONDS } from "../src/pipeline/footage";
+import { WEB_FRAMES, WEB_PART_SECONDS, webPhrase } from "../src/pipeline/footage";
 import { pickMomentPrompt } from "../src/services/real";
-import { candidateFrom, maybeVideoPage, reuseAllowed, webQueries } from "../src/services/webclips";
+import { candidateFrom, maybeVideoPage, refusedServer, reuseAllowed, siteName, webQueries } from "../src/services/webclips";
 import { ShowFieldsSchema } from "../src/show-types";
 import type { Run } from "../src/types";
 
@@ -43,7 +43,7 @@ describe("web video: the rules", () => {
   });
 
   test("the searches are aimed by the show's choice, and only pages that can be one video are looked into", () => {
-    expect(webQueries("wind turbines", "any")).toEqual(["wind turbines short video", "wind turbines shorts site:youtube.com"]);
+    expect(webQueries("wind turbines", "any")).toEqual(["wind turbines video", "wind turbines site:dailymotion.com", "wind turbines site:youtube.com"]);
     expect(webQueries("wind turbines", "reuse")[0]).toContain("site:commons.wikimedia.org");
     expect(webQueries("wind turbines", "reuse")[1]).toContain("creative commons");
     expect(maybeVideoPage("https://www.youtube.com/shorts/abc123")).toBe(true);
@@ -54,7 +54,25 @@ describe("web video: the rules", () => {
     expect(maybeVideoPage("https://commons.wikimedia.org/wiki/Category:Wind_farms")).toBe(false);
     expect(maybeVideoPage("https://archive.org/details/some-film")).toBe(true);
     expect(maybeVideoPage("https://example.com/")).toBe(false);
+    expect(maybeVideoPage("https://www.dailymotion.com/video/x9ww20k")).toBe(true);
+    expect(maybeVideoPage("https://www.dailymotion.com/courtroom")).toBe(false);
+    expect(maybeVideoPage("https://vimeo.com/95152526")).toBe(true);
+    // Stock shops and their search pages are never one video that can be read.
+    expect(maybeVideoPage("https://www.gettyimages.com/videos/courtroom-drama")).toBe(false);
+    expect(maybeVideoPage("https://www.istockphoto.com/videos/courtroom")).toBe(false);
+    expect(maybeVideoPage("https://www.pexels.com/search/videos/court/")).toBe(false);
+    expect(maybeVideoPage("https://www.pexels.com/video/a-gavel-on-a-desk-6101348/")).toBe(true);
     expect(maybeVideoPage("ftp://example.com/video.mp4")).toBe(false);
+  });
+
+  test("a site that turns the server away is told from one that has no video, and named plainly", () => {
+    expect(refusedServer("ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies")).toBe(true);
+    expect(refusedServer("ERROR: [vimeo] 95152526: The web client only works when logged-in. Use --cookies")).toBe(true);
+    expect(refusedServer("ERROR: Unsupported URL: https://cvn.com/clips/52")).toBe(false);
+    expect(refusedServer("ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot challenge")).toBe(false);
+    expect(siteName("m.youtube.com")).toBe("YouTube");
+    expect(siteName("dailymotion.com")).toBe("dailymotion.com");
+    expect(webPhrase("Warren Buffett, the Billionaire ‘Oracle of Omaha,’ Dies at 96")).toBe("Warren Buffett the Billionaire Oracle of Omaha Dies at 96");
   });
 
   test("a page's video is read from yt-dlp's description; lists, live streams and unusable lengths are left out", () => {
@@ -104,6 +122,8 @@ describe("web video: in an episode", () => {
     expect(got.length).toBeGreaterThan(0);
     expect(fakeControl.webSearches).toHaveLength(got.length);
     expect(fakeControl.webSearches.every((s) => s.mode === "any")).toBe(true);
+    // The web is searched for the story's own headline, not for the stock libraries' plain phrase.
+    expect(fakeControl.webSearches.map((s) => s.term).sort()).toEqual(got.map((f) => webPhrase(ep.parts!.find((p) => p.storyId === f.storyId)!.headline)).sort());
     // A fitting web video ends the search for that story: the libraries are not asked.
     expect(fakeControl.footageSearches).toHaveLength(0);
     expect(fakeControl.momentRequests).toHaveLength(got.length);
@@ -211,6 +231,16 @@ describe("web video: in an episode", () => {
     expect(page).toContain("the web (through Venice)");
     expect(page).toContain('data-testid="web-note"');
     expect(page).toContain("the best 15 seconds are cut out");
+    // Without a typed phrase the web is searched for the headline, and a site that turned the server away is named.
+    fakeControl.webNote = "YouTube turns this server away (it asks for a sign-in), so the 2 videos found there could not be used";
+    const plain = (await call("GET", `/api/episodes/${ep.id}/clips/${n}`)).json.options;
+    expect(plain.webTerm).toBe(webPhrase(ep.parts![n - 1]!.headline));
+    expect(plain.term).not.toBe(plain.webTerm);
+    expect(plain.problems).toContain(fakeControl.webNote);
+    const plainPage = (await call("GET", `/episodes/${ep.id}/clips/${n}`)).text;
+    expect(plainPage).toContain("YouTube turns this server away");
+    expect(plainPage).toContain(`name="term" value="${plain.webTerm}"`);
+    fakeControl.webNote = "";
     // Photos are not searched on the web.
     expect((await call("GET", `/api/episodes/${ep.id}/clips/${n}?q=robot&kind=photo`)).json.options.libraries).toEqual(["pexels"]);
     const chosen = await call("PUT", `/api/episodes/${ep.id}/clips/${n}`, { provider: "web", id: o.candidates[1].id, kind: "video", term: "robot" });

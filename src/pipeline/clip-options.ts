@@ -10,7 +10,7 @@ import { services } from "../services";
 import type { FootageCandidate, FootageSource } from "../services/types";
 import { store } from "../store";
 import type { Footage, Run, StoryPart } from "../types";
-import { fallbackTerm, searchFootage, takeStill, takeVideo, webMode } from "./footage";
+import { fallbackTerm, searchFootage, takeStill, takeVideo, webMode, webPhrase } from "./footage";
 import { isRunning, remakeStory } from "./run";
 
 export type ClipKind = "video" | "photo";
@@ -20,6 +20,8 @@ export type ClipOptions = {
   n: number;
   part: StoryPart;
   term: string;
+  /** What the web was searched for, when it was: the phrase the owner typed, else the story's headline. */
+  webTerm?: string;
   kind: ClipKind;
   /** What the story has now, when the episode has looked for clips. */
   current?: Footage;
@@ -64,7 +66,8 @@ export async function clipOptions(run: Run, n: number, ask: { term?: string; kin
   const current = run.footage?.find((f) => f.storyId === part.storyId);
   const ai = run.show?.ai?.footage;
   const svc = services();
-  let term = (ask.term ?? "").trim().slice(0, 100) || current?.term || "";
+  const typed = (ask.term ?? "").trim().slice(0, 100);
+  let term = typed || current?.term || "";
   if (!term) {
     // The same way an episode gets its search phrase: from the writing service, or else from the headline.
     try {
@@ -78,8 +81,9 @@ export async function clipOptions(run: Run, n: number, ask: { term?: string; kin
   const webOn = Boolean(web) && Boolean(svc.footage.webSearch) && !(await svc.footage.webReady?.());
   const libraries: FootageSource[] = [...(webOn ? (["web"] as const) : []), ...(await svc.footage.providers())];
   if (!libraries.length) return { ...base, libraries, candidates: [], problems: ["No Pixabay or Pexels key is saved, so nothing can be searched. Add a free Pixabay key in Settings."] };
-  const { pick, found, problems } = await searchFootage(kind, term, part, ai, true, web);
-  return { ...base, libraries, candidates: found, ...(pick ? { pick: { provider: pick.provider, id: pick.id } } : {}), problems };
+  const webTerm = webOn ? typed || webPhrase(part.headline) : undefined;
+  const { pick, found, problems } = await searchFootage(kind, term, part, ai, true, web, webTerm);
+  return { ...base, ...(webTerm ? { webTerm } : {}), libraries, candidates: found, ...(pick ? { pick: { provider: pick.provider, id: pick.id } } : {}), problems };
 }
 
 export type ClipChoice = { none: true } | { provider: string; id: string; kind?: string; term: string };
@@ -123,7 +127,7 @@ export async function chooseClip(id: string, n: number, choice: ClipChoice): Pro
   if (!provider || !term || !choice.id) throw new ActionError("Choose one of the search results.", 400);
   let found: FootageCandidate[];
   try {
-    found = provider === "web" ? await services().footage.webSearch!(term, web!) : await services().footage.search(provider, kind, term);
+    found = provider === "web" ? (await services().footage.webSearch!(term, web!)).list : await services().footage.search(provider, kind, term);
   } catch (e) {
     throw new ActionError(`${provider === "web" ? "The web" : "The library"} could not be searched again (${plain(e)}). Nothing was changed.`, 409);
   }

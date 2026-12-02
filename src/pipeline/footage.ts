@@ -37,6 +37,8 @@ export const WEB_FRAMES = 6;
 
 /** Where a clip or photo is from, by name: the library, or the site a web video is on. */
 export const sourceName = (f: { provider?: FootageSource; site?: string }) => (f.provider === "web" ? f.site || "the web" : f.provider === "pexels" ? "Pexels" : "Pixabay");
+/** A story's headline as a web search: its words without quotation marks and the like, at most 100 characters. */
+export const webPhrase = (headline: string) => headline.replace(/[^\p{L}\p{N} '&.-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 100) || "news";
 /** The show's choice for web video when it is switched on, else undefined. */
 export const webMode = (w?: WebClips): WebClipMode | undefined => (w === "reuse" || w === "any" ? w : undefined);
 
@@ -106,6 +108,8 @@ export async function searchFootage(
   ai?: AiChoice,
   all = false,
   web?: WebClipMode,
+  /** What the web is searched for: the story's own headline unless the owner typed a phrase (a stock library's phrase names no one and nothing in the news). */
+  webTerm?: string,
 ): Promise<{ pick?: FootageCandidate; found: FootageCandidate[]; problems: string[] }> {
   const svc = services();
   const problems: string[] = [];
@@ -121,7 +125,11 @@ export async function searchFootage(
   for (const provider of sources) {
     let got: FootageCandidate[];
     try {
-      got = provider === "web" ? await svc.footage.webSearch!(term, web!) : await svc.footage.search(provider, kind, term);
+      if (provider === "web") {
+        const r = await svc.footage.webSearch!(webTerm || webPhrase(part.headline), web!);
+        got = r.list;
+        problems.push(...r.notes);
+      } else got = await svc.footage.search(provider, kind, term);
     } catch (e) {
       problems.push(plain(e));
       continue;

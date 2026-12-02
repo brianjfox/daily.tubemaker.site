@@ -173,7 +173,8 @@ export function ClipOptionsPage({ run, o, error, msg, kind }: { run: Run; o?: Cl
               </button>
             </form>
             <p class="hint">
-              Searched: {o.libraries.map((l) => SEARCHED[l]).join(", then ") || "nothing"}. Nothing here is sent to HeyGen. Each search asks the AI service once or twice to pick among the
+              Searched: {o.libraries.map((l) => (l === "web" && o.webTerm ? `${SEARCHED[l]} for "${o.webTerm}"` : SEARCHED[l])).join(", then ") || "nothing"}.
+              {o.webTerm && o.webTerm !== o.term ? ` The stock libraries were searched for "${o.term}"; type a phrase to search both for the same words.` : ""} Nothing here is sent to HeyGen. Each search asks the AI service once or twice to pick among the
               results, as an episode does.
             </p>
             {o.canChoose && run.status === "review" ? (
@@ -250,7 +251,7 @@ export function ClipOptionsPage({ run, o, error, msg, kind }: { run: Run; o?: Cl
                             <input type="hidden" name="provider" value={c.provider} />
                             <input type="hidden" name="clip" value={c.id} />
                             <input type="hidden" name="kind" value={c.kind} />
-                            <input type="hidden" name="term" value={o.term} />
+                            <input type="hidden" name="term" value={c.provider === "web" ? (o.webTerm ?? o.term) : o.term} />
                             <button class="btn" type="submit" data-testid="use-clip">
                               Use this {c.kind === "video" ? "clip" : "photo"}
                             </button>

@@ -63,6 +63,8 @@ export const fakeControl = {
   webSeconds: 40,
   webPortrait: false,
   webNone: false,
+  /** A note the stand-in web search gives with its results (a site that refused the server). */
+  webNote: "",
   webDownloadFails: false,
   momentPick: 3 as number | "none",
   momentRequests: [] as { headline: string; term: string; frames: number }[],
@@ -117,6 +119,7 @@ export const fakeControl = {
     this.webSeconds = 40;
     this.webPortrait = false;
     this.webNone = false;
+    this.webNote = "";
     this.webDownloadFails = false;
     this.momentPick = 3;
     this.momentRequests = [];
@@ -456,10 +459,11 @@ export const fakeServices: Services = {
     },
     async webSearch(term, mode) {
       fakeControl.webSearches.push({ term, mode });
-      if (fakeControl.webNone) return [];
+      const notes = fakeControl.webNote ? [fakeControl.webNote] : [];
+      if (fakeControl.webNone) return { list: [], notes };
       const slug = encodeURIComponent(term.replace(/\s+/g, "-"));
       const site = mode === "reuse" ? "commons.example" : "shorts.example";
-      return [1, 2, 3].map((n) => ({
+      const list = [1, 2, 3].map((n) => ({
         provider: "web" as const,
         id: `web-${slug}-${n}`,
         kind: "video" as const,
@@ -473,6 +477,7 @@ export const fakeServices: Services = {
         seconds: fakeControl.webSeconds,
         ...(fakeControl.webPortrait ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 }),
       }));
+      return { list, notes };
     },
     async webDownload(_url, path) {
       if (fakeControl.webDownloadFails) throw new PlainError("The web video could not be downloaded: the site refused the download from this server (it asks for a sign-in or limits requests).");

@@ -135,8 +135,8 @@ export interface FootageService {
   fetchPhoto(url: string): Promise<Uint8Array>;
   /** Whether the web can be searched for video now: "" when it can, or why not. */
   webReady?(): Promise<string>;
-  /** Videos on web pages found for a search phrase. */
-  webSearch?(term: string, mode: WebClipMode): Promise<FootageCandidate[]>;
+  /** Videos on web pages found for a search phrase, and anything worth telling the owner (a site that refused this server). */
+  webSearch?(term: string, mode: WebClipMode): Promise<{ list: FootageCandidate[]; notes: string[] }>;
   /** Save a web page's video to disk. */
   webDownload?(pageUrl: string, path: string): Promise<void>;
   test(provider: FootageProvider): Promise<string>;
