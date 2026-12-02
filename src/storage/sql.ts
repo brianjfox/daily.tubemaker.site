@@ -3,24 +3,24 @@ import { Buffer } from "node:buffer";
 import type { Storage } from "./types";
 import type { Show } from "../show-types";
 
-/** Raw bytes per stored piece: as base64 text this is 1 MB, inside D1's 2 MB row limit. */
+/** Raw bytes per stored piece: as base64 text this is 1 MB, so one row never grows large. */
 export const IMAGE_PIECE = 768 * 1024;
 
-// The part of Cloudflare's D1 binding this module uses, so the app needs no Cloudflare package.
-export type D1Statement = {
-  bind(...values: unknown[]): D1Statement;
+// The few database calls this module uses (src/db/sqlite.ts gives them over SQLite).
+export type SqlStatement = {
+  bind(...values: unknown[]): SqlStatement;
   first<Row>(): Promise<Row | null>;
   all<Row>(): Promise<{ results: Row[] }>;
   run(): Promise<{ meta: { changes: number } }>;
 };
-export type D1Database = { prepare(sql: string): D1Statement };
+export type SqlDatabase = { prepare(sql: string): SqlStatement };
 
 /**
- * Cloudflare D1, for the worker entry. Tables come from migrations/0001_init.sql: runs (one row
+ * Records kept in SQL tables. Tables come from migrations/0001_init.sql: runs (one row
  * per run, with a small summary beside the full record and who is working on it) and docs
  * (settings, state and the encrypted keys, one row each).
  */
-export function d1Storage(db: D1Database): Storage {
+export function sqlStorage(db: SqlDatabase): Storage {
   return {
     async getRun(id) {
       const row = await db.prepare("SELECT data FROM runs WHERE id = ?").bind(id).first<{ data: string }>();

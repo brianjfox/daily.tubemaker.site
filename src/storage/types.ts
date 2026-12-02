@@ -3,7 +3,7 @@ import type { Show } from "../show-types";
 
 /**
  * Where the app keeps what it needs between runs: one record per run, and a few named documents
- * (settings, state, the encrypted keys). The entry chooses it: JSON files on Bun, D1 on Cloudflare.
+ * (settings, state, the encrypted keys). The entry chooses it (the server: SQLite and the disk).
  */
 export interface Storage {
   getRun(id: string): Promise<Run | undefined>;

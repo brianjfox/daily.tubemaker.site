@@ -1,10 +1,10 @@
 // The app's database on the server: one SQLite file (Bun's built-in bun:sqlite) under DATA_DIR/db.
-// A thin adapter gives the rest of the app the same prepare / bind / first / all / run calls it
-// used on Cloudflare D1, so the storage code and its SQL stay the same.
+// A thin adapter gives the rest of the app plain prepare / bind / first / all / run calls, so the
+// storage code holds only SQL.
 import { Database } from "bun:sqlite";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { D1Database, D1Statement } from "../storage/d1";
+import type { SqlDatabase, SqlStatement } from "../storage/sql";
 
 export const MIGRATIONS_DIR = join(import.meta.dir, "..", "..", "migrations");
 export const migrationFiles = () => readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort();
@@ -38,13 +38,13 @@ export function openDatabase(path: string): Database {
   return db;
 }
 
-/** The D1-style calls over a SQLite database. */
-export function d1Compat(db: Database): D1Database & { queries: number; sqlite: Database } {
+/** The prepare / bind / first / all / run calls over a SQLite database. */
+export function sqlCalls(db: Database): SqlDatabase & { queries: number; sqlite: Database } {
   const binding = {
     queries: 0,
     sqlite: db,
-    prepare(sql: string): D1Statement {
-      const make = (values: unknown[]): D1Statement => ({
+    prepare(sql: string): SqlStatement {
+      const make = (values: unknown[]): SqlStatement => ({
         bind: (...v: unknown[]) => make(v),
         first: async <Row,>() => {
           binding.queries++;

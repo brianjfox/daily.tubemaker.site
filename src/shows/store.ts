@@ -94,6 +94,12 @@ function fieldName(path: PropertyKey[]): string {
     footagePercent: "Stories with a video clip",
     minSentences: "Minimum sentences per story",
     maxSentences: "Maximum sentences per story",
+    audience: "Audience",
+    humor: "Humor",
+    humorNotes: "Humor notes",
+    ai: "AI service",
+    pronunciations: "Pronunciations",
+    voice: "Voice settings",
   };
   return names[String(path[0])] ?? String(path[0] ?? "show");
 }
@@ -108,6 +114,9 @@ export function parseFields(input: unknown): ShowFields {
   }
   if (r.data.maxSentences < r.data.minSentences)
     throw new ActionError(`Could not save: the maximum sentences per story (${r.data.maxSentences}) cannot be less than the minimum (${r.data.minSentences}).`, 400);
+  const terms = r.data.pronunciations.map((p) => p.term.toLowerCase());
+  const twice = terms.find((t, i) => terms.indexOf(t) !== i);
+  if (twice) throw new ActionError(`Could not save: "${twice}" is in the pronunciation list twice. Keep one line for each word.`, 400);
   if (r.data.template) {
     const { problems } = checkTemplate(r.data.template);
     if (problems.length)
@@ -285,6 +294,13 @@ export function snapshotOf(show: Show, s: Settings): ShowSnapshot {
     footagePercent: show.footagePercent,
     minSentences: show.minSentences,
     maxSentences: show.maxSentences,
+    audience: show.audience,
+    humor: show.humor,
+    humorNotes: show.humorNotes,
+    ai: show.ai,
+    pronunciations: show.pronunciations,
+    heygenGlossary: show.heygenGlossary,
+    voice: show.voice,
     takenAt: now(),
   };
 }

@@ -40,6 +40,31 @@ export const DEFAULT_MAX_SENTENCES = 6;
 export const sentencesRule = (min: string | number, max: string | number) =>
   `Each story's spoken words are ${min} to ${max} full sentences: no fewer than ${min} and no more than ${max}. To reach the minimum, say more about what the news material gives (what happened, who is involved, the details and why it matters) rather than adding anything that is not there.`;
 
+/** Who the stories are written for, from the show's Audience tab; "" when the show does not say. */
+export const audienceRule = (audience: string | undefined) => {
+  const a = (audience ?? "").replace(/<<<|>>>/g, "").trim();
+  return a ? `AUDIENCE: Write for these viewers, choosing what to explain and what to take as known to suit them: ${a}` : "";
+};
+
+const HUMOR_RULE = {
+  none: "Use no humor at all: no jokes, puns, wordplay or wry remarks. Keep every story straight.",
+  light: "Use a light touch of humor: at most one gentle, good-natured remark in the whole script, and only where it comes naturally.",
+  moderate: "Use some humor: a witty line or a wry aside in about half of the stories, where the story allows it.",
+  strong: "Be funny throughout: a joke, a pun or a playful turn of phrase in most stories, in the manner of a comedy news desk.",
+} as const;
+/** The limits humor always keeps, whatever the level. */
+export const HUMOR_LIMITS =
+  "Humor never changes, adds to or exaggerates the facts, is never aimed at people for who they are, and is left out of stories about deaths, injuries, disasters, crime victims or other suffering.";
+
+/** How much humor the script has, from the show's Humor tab; "" when the show does not say. */
+export const humorRule = (level: string | undefined, notes: string | undefined) => {
+  const n = (notes ?? "").replace(/<<<|>>>/g, "").trim();
+  const base = level && level in HUMOR_RULE ? HUMOR_RULE[level as keyof typeof HUMOR_RULE] : "";
+  if (!base && !n) return "";
+  if (level === "none") return `HUMOR: ${base}`;
+  return `HUMOR: ${[base, n ? `The kind of humor the owner wants: ${n}` : "", HUMOR_LIMITS].filter(Boolean).join(" ")}`;
+};
+
 function rulesText(v: Slots): string {
   return `FIXED RULES FROM THE APP. These always apply and override anything above that disagrees with them (for example a different length, skipping the sign-on or sign-off, or writing about things not in the news material):
 - Write one block per story in the news material, in the same order (${v.blockCount}), separated by a line containing only ---. Never combine stories into one digest or summary, even when several come from the same outlet or read like a newsletter.
@@ -200,6 +225,8 @@ export function instructionsText(req: WriteRequest): string {
   if (!text.includes(NO_COMMENTARY_RULE)) text += `\n\n${NO_COMMENTARY_RULE}`;
   // The show's number of sentences a story, whatever the template says; the code checks it too.
   if (!text.includes(sentencesRule(minSentences, maxSentences))) text += `\n\n${sentencesRule(minSentences, maxSentences)}`;
+  // Who the show is for and how funny it is, when its Audience and Humor tabs say; they add to the subject prompt.
+  for (const rule of [audienceRule(req.audience), humorRule(req.humor, req.humorNotes)]) if (rule) text += `\n\n${rule}`;
   // Stories older than 24 hours are always called earlier news, also when the template does not say so.
   if (hasOld(req) && !template.includes("{story ages}")) text += `\n\nSTORY AGES: ${storyAgesText(req)}`;
   return text;
@@ -221,7 +248,7 @@ export const MATERIAL_TEMPLATE = `${DATA_START}\n${storyText("{story number}", "
 
 /** What the app sends besides the text: one message from the user, with no separate system instructions. */
 export const WRITER_REQUEST_NOTE =
-  "Sent as one message to the writing service (Anthropic's Claude), with no separate system instructions. If a draft comes back the wrong length, the same text is sent again with a line saying what was wrong; if stories are missing from it, the blocks that came back are kept and only the missing stories are sent again. Up to 3 tries in all; stories still missing after that are left out as long as the show's minimum number of stories is met.";
+  "Sent as one message to the writing service (the AI service and model the show picks under Settings, Writing; Anthropic's Claude unless changed), with no separate system instructions. If a draft comes back the wrong length, the same text is sent again with a line saying what was wrong; if stories are missing from it, the blocks that came back are kept and only the missing stories are sent again. Up to 3 tries in all; stories still missing after that are left out as long as the show's minimum number of stories is met.";
 
 /** The safeguards the app keeps in its own code, whatever the template says. */
 export const SAFEGUARDS = [

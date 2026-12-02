@@ -1,5 +1,5 @@
 // PNG reading and writing in plain JavaScript. The zlib part uses the runtime's own
-// CompressionStream and DecompressionStream, which both Bun and Cloudflare Workers have.
+// CompressionStream and DecompressionStream.
 
 export type Pixels = { width: number; height: number; data: Uint8ClampedArray };
 

@@ -4,8 +4,8 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { clock, episode, fakeControl, fresh, runNowAndWait, store, waitIdle } from "./helpers";
-import { applyMigration, migrationFiles, sqliteD1 } from "./d1-sqlite";
-import { d1Storage } from "../src/storage/d1";
+import { applyMigration, migrationFiles, memoryDb } from "./sqlite-db";
+import { sqlStorage } from "../src/storage/sql";
 import { useStorage } from "../src/store";
 import { allShows, aiDailyFromSettings } from "../src/shows/store";
 import { DEFAULT_PROMPT } from "../src/shows/defaultPrompt";
@@ -54,7 +54,7 @@ describe("the update that adds shows (AC-32)", () => {
     const summary = JSON.parse((db.query("SELECT summary FROM runs").get() as { summary: string }).summary);
     expect(summary).toMatchObject({ showId: "ai-daily", showName: "AI Daily", title: "AI News Today, Jan 2, 2026" });
 
-    useStorage(d1Storage(sqliteD1(db)));
+    useStorage(sqlStorage(memoryDb(db)));
     const shows = await allShows();
     const again = await allShows();
     expect(again).toHaveLength(1);
@@ -70,13 +70,15 @@ describe("the update that adds shows (AC-32)", () => {
     expect((db.query("SELECT COUNT(*) AS n FROM shows").get() as { n: number }).n).toBe(1);
   });
 
-  test("after the update a Run now makes the same kind of episode, with the show name in the title, and the Shows page lists AI Daily", async () => {
-    const { call } = await fresh();
+  test("after the update a Run now makes the same kind of episode, with the show name in the title, and the Dashboard lists AI Daily", async () => {
+    const { call, app, cookie } = await fresh();
     const r = await runNowAndWait(call);
     expect(r.episode).toMatchObject({ status: "posted", showId: "ai-daily", showName: "AI Daily" });
     expect(fakeControl.youtubeUploads[0]!.title).toMatch(/^AI Daily, /);
     expect(fakeControl.heygenRequests[0]).toMatchObject({ avatarId: "avatar-anna", voiceId: "voice-clear" });
-    const page = (await call("GET", "/shows")).text;
+    // The show chooser is on the Dashboard; the old Shows address leads there.
+    expect((await app.request("/shows", { headers: { cookie } })).headers.get("location")).toBe("/#shows");
+    const page = (await call("GET", "/")).text;
     expect(page).toContain("AI Daily");
     expect(page).toContain('data-testid="show-row"');
     expect(aiDailyFromSettings(await store.settings(), "x").prompt).toBe(DEFAULT_PROMPT);
@@ -104,7 +106,7 @@ describe("creating and editing shows", () => {
     const on = await call("PUT", `/api/shows/${show.id}`, { enabled: true });
     expect(on.status).toBe(400);
     expect(on.json.error).toContain("needs an avatar, a voice");
-    const editor = (await call("GET", `/shows/${show.id}`)).text;
+    const editor = (await call("GET", `/shows/${show.id}/settings`)).text;
     expect(editor).toContain('data-testid="enable-missing"');
 
     expect((await call("PUT", `/api/shows/${show.id}`, { prompt: "   " })).json.error).toContain("The subject prompt cannot be empty");
@@ -122,7 +124,7 @@ describe("creating and editing shows", () => {
     expect(show).toMatchObject({ avatarId: "avatar-james", voiceId: "voice-warm", avatarType: "studio_avatar", avatarPreview: "https://example.com/james.jpg" });
     const other = await call("PUT", `/api/shows/${show.id}`, { voiceId: "voice-clear" });
     expect(other.json.show.voiceId).toBe("voice-clear");
-    const editor = (await call("GET", `/shows/${show.id}`)).text;
+    const editor = (await call("GET", `/shows/${show.id}/settings`)).text;
     expect(editor).toContain('data-testid="avatar-choices"');
     expect(editor).toContain("suggested for this avatar");
     expect(editor).toContain("https://example.com/james.jpg");
@@ -199,7 +201,7 @@ describe("creating and editing shows", () => {
     ]);
     const filtered = await call("GET", `/api/episodes?show=${space.id}`);
     expect(filtered.json.episodes).toHaveLength(1);
-    const page = (await call("GET", "/")).text;
+    const page = (await call("GET", "/episodes")).text;
     expect(page).toContain('data-testid="show-filter"');
     expect(page).toContain("Space Daily (deleted)");
     const epPage = (await call("GET", `/episodes/${filtered.json.episodes[0].id}`)).text;
@@ -345,7 +347,7 @@ describe("each show's presenter, messages and publishing", () => {
     const { call } = await fresh();
     await call("PUT", "/api/settings", { signOn: "Welcome to AI Daily, the global opening." });
     const space = await makeShow(call, { name: "Space Weekly", prompt: "Space." });
-    const editor = (await call("GET", `/shows/${space.id}`)).text;
+    const editor = (await call("GET", `/shows/${space.id}/settings`)).text;
     expect(editor).toContain('data-testid="warn-signOn"');
     const draft = await call("POST", `/api/shows/${space.id}/message-draft`, { which: "signOn" });
     expect(draft.json.draft).toBe("Welcome to Space Weekly, the global opening.");
@@ -442,7 +444,7 @@ describe("several shows on the schedule and Run now", () => {
     expect((await runsOf(a.id))[0]!.status).toBe("posted");
     expect(fakeControl.youtubeUploads.filter((u) => u.title.startsWith("Alpha Show"))).toHaveLength(1);
     expect(fakeControl.youtubeUploads.filter((u) => u.title.startsWith("Beta Show"))).toHaveLength(1);
-    const page = (await call("GET", "/shows")).text;
+    const page = (await call("GET", "/")).text;
     expect(page).toContain('data-testid="next-run"');
     expect(page).toContain("tomorrow at 07:00");
     expect(page).toContain('data-testid="minutes-estimate"');
@@ -502,7 +504,7 @@ describe("several shows on the schedule and Run now", () => {
     expect(page).toContain('data-testid="run-show"');
     expect(page).toContain("Run all enabled shows");
     expect(page).toMatch(new RegExp(`<option value="${space.id}" selected`));
-    expect(page).toContain('data-testid="episode-show"');
+    expect((await call("GET", "/episodes")).text).toContain('data-testid="episode-show"');
   });
 });
 
@@ -516,7 +518,8 @@ describe("the show pages", () => {
     const created = await form("/shows", { name: "Space Weekly", prompt: "A show about space, rockets and astronomy.", privacy: "private", runTime: "" });
     expect(created.status).toBe(303);
     expect(decodeURIComponent(created.location)).toContain("suggested feed");
-    const id = created.location.split("/shows/")[1]!.split("?")[0]!;
+    const id = created.location.split("/shows/")[1]!.split("/settings?")[0]!;
+    expect(created.location).toContain(`/shows/${id}/settings?`);
     const show = (await call("GET", `/api/shows/${id}`)).json.show as Show;
     expect(show.sources.length).toBe(2);
 
@@ -533,6 +536,7 @@ describe("the show pages", () => {
 
     const saved = await form(`/shows/${id}`, { ...base, enabled: "1" });
     expect(saved.status).toBe(303);
+    expect(saved.location).toContain(`/shows/${id}/settings?`);
     expect((await call("GET", `/api/shows/${id}`)).json.show).toMatchObject({ enabled: true, avatarId: "avatar-james", prompt: "Unsaved space prompt with rockets." });
     const bad = await form(`/shows/${id}`, { ...base, prompt: "" });
     expect(bad.status).toBe(400);

@@ -62,6 +62,8 @@ describe("progress while an episode is composed", () => {
     // A finished episode's page does not reload itself and has no "Now" panel; each step says how long it took.
     const done = (await call("GET", `/episodes/${ep.id}`)).text;
     expect(done).not.toContain('http-equiv="refresh"');
+    // A finished episode's page no longer asks to be kept up to date.
+    expect(done).not.toContain("data-live=");
     expect(done).not.toContain('data-testid="now"');
     expect(ep.join!.percent).toBe(100);
 
@@ -90,7 +92,10 @@ describe("progress while an episode is composed", () => {
     await store.saveRun(run);
 
     const page = (await call("GET", `/episodes/${ep.id}`)).text;
-    expect(page).toContain('<meta http-equiv="refresh" content="5"');
+    // The page keeps itself up to date by changing only what differs; loading itself again is only the fallback without scripts.
+    expect(page).toContain('<main id="main" data-live="5">');
+    expect(page).toContain('<noscript><meta http-equiv="refresh" content="5"/></noscript>');
+    expect(page).toContain("window.patchPage = patch");
     expect(page).toContain('data-testid="now"');
     expect(page).toContain("Now: Composing video, for 6 minutes 20 seconds so far");
     expect(page).toContain("the episode was started 10 minutes ago");
@@ -105,7 +110,7 @@ describe("progress while an episode is composed", () => {
     expect(page).toContain("took 3 minutes");
     expect(page).toContain("so far 6 minutes 20 seconds");
     // The list of episodes keeps loading itself too.
-    expect((await call("GET", "/")).text).toContain('<meta http-equiv="refresh" content="10"');
+    expect((await call("GET", "/")).text).toContain('<main id="main" data-live="10">');
 
     // No sign of work for a long time: said plainly.
     run.activityAt = at(1200);

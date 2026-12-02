@@ -11,8 +11,7 @@ import { svgToPng } from "./render";
 
 /**
  * Test switches: cards makes card drawing fail, to prove the room-alone fallback (AC-28); cutOff
- * stands in for the host stopping a request part-way through drawing (Cloudflare does this when a
- * request uses more processing time than the plan allows), so nothing after it runs.
+ * stands in for the server stopping part-way through drawing, so nothing after it runs.
  */
 export const pictureFaults = { cards: false, cutOff: false };
 

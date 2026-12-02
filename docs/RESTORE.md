@@ -17,7 +17,7 @@ You need: the Space's name, endpoint, region, key and secret (the `SPACES_` line
    `sudo docker compose --env-file /etc/dailynews/app.env -f deploy/compose.yaml run --rm app bun run restore-backup latest`
 7. Start everything:
    `sudo docker compose --env-file /etc/dailynews/app.env -f deploy/compose.yaml up -d`
-8. Open `https://<your domain>`, sign in, and check the Episodes and Shows pages. On the Server page, check the go-live switch is as you want it (it comes back as it was in the backup). Press each Test button in Settings.
+8. Open `https://<your domain>`, sign in, and check the Dashboard and each show's episodes. On the Server tab of Settings, check the go-live switch is as you want it (it comes back as it was in the backup). Press each Test button in Settings.
 
 ## On the same droplet
 

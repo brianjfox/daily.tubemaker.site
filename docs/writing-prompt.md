@@ -1,10 +1,10 @@
 # Full instructions sent to the writing service
 
-This is the built-in text the app sends to the writing service (Anthropic's Claude) to write each
+This is the built-in text the app sends to the writing service (the AI service and model the show picks under Settings, Writing; Anthropic's Claude unless changed) to write each
 episode's script. Every show starts with it. On each show's page, under "Full instructions sent to the
 writing service", the whole text can be edited for that show; "Reset to default" puts this text back.
 
-Sent as one message to the writing service (Anthropic's Claude), with no separate system instructions. If a draft comes back the wrong length, the same text is sent again with a line saying what was wrong; if stories are missing from it, the blocks that came back are kept and only the missing stories are sent again. Up to 3 tries in all; stories still missing after that are left out as long as the show's minimum number of stories is met.
+Sent as one message to the writing service (the AI service and model the show picks under Settings, Writing; Anthropic's Claude unless changed), with no separate system instructions. If a draft comes back the wrong length, the same text is sent again with a line saying what was wrong; if stories are missing from it, the blocks that came back are kept and only the missing stories are sent again. Up to 3 tries in all; stories still missing after that are left out as long as the show's minimum number of stories is met.
 
 ## Placeholders
 

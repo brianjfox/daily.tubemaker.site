@@ -23,6 +23,8 @@ import { media } from "../compose/media";
 import { MediaError } from "../compose/ffmpeg";
 import type { PresetName } from "../video/presets";
 import { spokenText } from "./script";
+import { deliveryKey, heygenVoiceSettings, sayAs } from "../heygen/voice";
+import type { Delivery } from "../services/types";
 import { CUTAWAY_FADE, cutawayWindow, footageFor } from "./footage";
 
 /** The lower third shows from this many seconds into a story for LOWER_THIRD_SECONDS (FR-55). */
@@ -53,7 +55,7 @@ export async function planComposite(run: Run, sh: ShowSnapshot, mode: "transpare
     clips.push({ key, kind: "story", storyId: part.storyId, text: spokenText(part.text).replace(/\s+/g, " "), headline: part.headline, preset: angles[i]!, picture: key });
   });
   clips.push({ key: "sign-off", kind: "sign_off", text: spokenText(run.signOff ?? sh.signOff), preset: "wide", picture: "room" });
-  for (const c of clips) if (c.kind !== "story") c.hash = clipHash({ kind: c.kind, text: c.text, avatarId: sh.avatarId, voiceId: sh.voiceId, engine: sh.engine, mode });
+  for (const c of clips) if (c.kind !== "story") c.hash = clipHash({ kind: c.kind, text: c.text, avatarId: sh.avatarId, voiceId: sh.voiceId, engine: sh.engine, mode, delivery: deliveryKey(sh) });
   run.mode = "composite";
   run.presenterMode = mode;
   run.clips = clips;
@@ -65,9 +67,36 @@ export async function planComposite(run: Run, sh: ShowSnapshot, mode: "transpare
     run.warnings.push("Only the wide camera setting was used: the closer camera settings have not been checked for this presenter. Use Check framing on the show's page, then mark the framing as checked.");
 }
 
+/**
+ * How this run's words are spoken: the show's voice settings and, when the show uses it, the HeyGen
+ * workspace's pronunciation glossary. A glossary that cannot be found is said on the episode and the
+ * video is made without it, since the show's own pronunciations do not depend on it.
+ */
+export async function deliveryOf(run: Run, sh: ShowSnapshot): Promise<Delivery> {
+  const out: Delivery = {};
+  const voiceSettings = heygenVoiceSettings(sh.voice);
+  if (voiceSettings) out.voiceSettings = voiceSettings;
+  if (sh.heygenGlossary) {
+    let why = "";
+    try {
+      const id = await services().heygen.glossaryId?.();
+      if (id) out.brandGlossaryId = id;
+      else why = "the HeyGen workspace has no glossary yet (make one in HeyGen, under Brand)";
+    } catch (e) {
+      why = `HeyGen could not list it (${e instanceof Error ? e.message.replace(/\.$/, "") : "no answer"})`;
+    }
+    if (why) {
+      const warning = `The HeyGen workspace glossary was not used: ${why}. This show's own pronunciations were still applied.`;
+      if (!run.warnings?.includes(warning)) run.warnings = [...(run.warnings ?? []), warning];
+    }
+  }
+  return out;
+}
+
 /** Ask HeyGen for every clip not yet asked for or saved (FR-8), reusing saved sign-on and sign-off clips (FR-60). */
 export async function requestClips(run: Run, sh: ShowSnapshot): Promise<"fallback" | void> {
   const clips = run.clips!;
+  const delivery = await deliveryOf(run, sh);
   for (const c of clips) {
     if (c.raw || c.heygenId) continue;
     if (c.hash) {
@@ -85,7 +114,7 @@ export async function requestClips(run: Run, sh: ShowSnapshot): Promise<"fallbac
     const attempt = run.history.filter((h) => h.status === "rendering").length;
     try {
       c.heygenId = await withRetry("HeyGen", () =>
-        services().heygen.createClip({ avatarId: sh.avatarId, voiceId: sh.voiceId, engine: sh.engine, script: c.text, title: `${run.title ?? run.id} (${c.key})`, requestKey: `${run.id}-${c.key}-${attempt}`, mode: run.presenterMode! }),
+        services().heygen.createClip({ ...delivery, avatarId: sh.avatarId, voiceId: sh.voiceId, engine: sh.engine, script: sayAs(c.text, sh.pronunciations), title: `${run.title ?? run.id} (${c.key})`, requestKey: `${run.id}-${c.key}-${attempt}`, mode: run.presenterMode! }),
       );
     } catch (e) {
       if (e instanceof PlainError && e.code === "heygen_cutout") return switchMode(run, sh, e.message);
@@ -119,7 +148,7 @@ async function switchMode(run: Run, sh: ShowSnapshot, why: string): Promise<"fal
       if (c.reused) continue;
       c.heygenId = undefined;
       c.raw = undefined;
-      c.hash = c.hash ? clipHash({ kind: c.kind, text: c.text, avatarId: sh.avatarId, voiceId: sh.voiceId, engine: sh.engine, mode: "green" }) : undefined;
+      c.hash = c.hash ? clipHash({ kind: c.kind, text: c.text, avatarId: sh.avatarId, voiceId: sh.voiceId, engine: sh.engine, mode: "green", delivery: deliveryKey(sh) }) : undefined;
     }
     run.warnings = [...(run.warnings ?? []), note];
     await store.saveRun(run);

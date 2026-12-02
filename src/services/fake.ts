@@ -25,6 +25,9 @@ export const fakeControl = {
   heygenPollsToFinish: 2,
   youtubeExpired: false,
   /** Each video request, with the first scene's avatar and all words joined, for quick checks. */
+  /** The HeyGen workspace's glossary ("" for none), and whether listing it fails. */
+  glossaryId: "glossary-1",
+  glossaryFails: false,
   heygenRequests: [] as (HeygenRequest & { avatarId: string; script: string })[],
   heygenUploads: [] as { name: string; bytes: number; mime: string }[],
   /** The ticker the stand-in writer gives the Nvidia story ("" for none). */
@@ -80,6 +83,8 @@ export const fakeControl = {
     this.heygenPollsToFinish = 2;
     this.youtubeExpired = false;
     this.heygenRequests = [];
+    this.glossaryId = "glossary-1";
+    this.glossaryFails = false;
     this.heygenUploads = [];
     this.nvidiaTicker = "NVDA";
     this.pricesDown = false;
@@ -205,7 +210,7 @@ const FAKE_PRICES: Record<string, number> = { NVDA: 140, MSFT: 420, GOOGL: 170, 
 const videos = new Map<string, { polls: number; words: number }>();
 
 // A stand-in video's id carries its length, so a copy of the app that did not make it can still
-// finish it (on Cloudflare each turn may run in a different copy).
+// finish it (after a restart, for example).
 function videoFromId(id: string) {
   const words = Number(id.match(/^fake-video-[\w]+-(\d+)$/)?.[1]);
   return words ? { polls: fakeControl.heygenPollsToFinish, words } : undefined;
@@ -295,6 +300,10 @@ export const fakeServices: Services = {
       const id = `fake-video-${crypto.randomUUID().slice(0, 8)}-${words}`;
       videos.set(id, { polls: 0, words });
       return id;
+    },
+    async glossaryId() {
+      if (fakeControl.glossaryFails) throw new PlainError("HeyGen had a problem (500).");
+      return fakeControl.glossaryId || undefined;
     },
     async status(videoId) {
       await heygenKeyCheck();

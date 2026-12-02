@@ -233,7 +233,7 @@ export async function autoInstallVideoTools(): Promise<"present" | "started" | "
     log.info(r.problem);
     return "unsupported";
   }
-  log.info("ffmpeg is missing: downloading the video tools into the data folder (see the Server page).");
+  log.info("ffmpeg is missing: downloading the video tools into the data folder (see Settings, Server tab).");
   await store.saveState({ videoToolsAuto: { at: clock.now().toISOString(), ok: false } });
   void r.job?.done?.then(() => store.saveState({ videoToolsAuto: { at: clock.now().toISOString(), ok: r.job!.status === "ok" } }));
   return "started";

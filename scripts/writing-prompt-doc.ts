@@ -9,7 +9,7 @@ import { DEFAULT_PROMPT } from "../src/shows/defaultPrompt";
 export function writingPromptDoc(): string {
   return `# Full instructions sent to the writing service
 
-This is the built-in text the app sends to the writing service (Anthropic's Claude) to write each
+This is the built-in text the app sends to the writing service (the AI service and model the show picks under Settings, Writing; Anthropic's Claude unless changed) to write each
 episode's script. Every show starts with it. On each show's page, under "Full instructions sent to the
 writing service", the whole text can be edited for that show; "Reset to default" puts this text back.
 

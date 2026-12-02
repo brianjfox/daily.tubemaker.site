@@ -34,8 +34,8 @@ export async function modeFor(avatarId: string): Promise<PresenterMode> {
 }
 
 /** The reuse key of a sign-on or sign-off clip. */
-export function clipHash(p: { kind: string; text: string; avatarId: string; voiceId: string; engine: string; mode: string }) {
-  return createHash("sha256").update(JSON.stringify([p.kind, p.text.trim(), p.avatarId, p.voiceId, p.engine, p.mode])).digest("hex").slice(0, 32);
+export function clipHash(p: { kind: string; text: string; avatarId: string; voiceId: string; engine: string; mode: string; /** How the words are spoken (src/heygen/voice.ts deliveryKey); "" changes nothing. */ delivery?: string }) {
+  return createHash("sha256").update(JSON.stringify([p.kind, p.text.trim(), p.avatarId, p.voiceId, p.engine, p.mode, ...(p.delivery ? [p.delivery] : [])])).digest("hex").slice(0, 32);
 }
 
 type CacheEntry = { path: string; seconds: number; mode: string; createdAt: string; lastUsed: string };

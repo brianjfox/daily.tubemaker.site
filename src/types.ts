@@ -300,8 +300,6 @@ export type Run = {
   finalRemovedAt?: string;
   /** Why this episode uses HeyGen's own background instead of being composed. */
   fallbackNote?: string;
-  /** Set on episodes brought over from the old Cloudflare app. */
-  importedAt?: string;
 };
 
 /**

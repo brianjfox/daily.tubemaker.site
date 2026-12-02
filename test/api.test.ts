@@ -374,11 +374,12 @@ describe("pages, password and secrets", () => {
 
   test("AC-18: pages show every field and buttons only in the right states", async () => {
     const { call } = await fresh();
-    const empty = await call("GET", "/");
+    const empty = await call("GET", "/shows/ai-daily");
     expect(empty.text).toContain("No episodes yet");
     expect(empty.text).toContain("Run now");
+    expect((await call("GET", "/")).text).toContain("Run now");
     const { episode: ep } = await runNowAndWait(call);
-    const list = (await call("GET", "/")).text;
+    const list = (await call("GET", "/shows/ai-daily")).text;
     for (const s of ["Posted", "Watch", ep.title.slice(0, 30), ":"]) expect(list).toContain(s);
     const page = (await call("GET", `/episodes/${ep.id}`)).text;
     for (const s of ["What happened", "Script", "Sources used", "YouTube title and description", "Watch on YouTube", "Gathering", "Posting"]) expect(page).toContain(s);

@@ -108,7 +108,7 @@ export async function runBackup(): Promise<{ ok: boolean; message: string; key?:
     const message = `The backup failed: ${(e as Error)?.message ?? e}`;
     await store.saveState({ lastBackup: { at, ok: false, message } });
     log.info(message);
-    await notifyOwner("the nightly backup failed", `${message}\nThe app keeps working; the next backup is tried tomorrow night, or press "Back up now" on the Server page.`);
+    await notifyOwner("the nightly backup failed", `${message}\nThe app keeps working; the next backup is tried tomorrow night, or press "Back up now" on the Server tab in Settings.`);
     return { ok: false, message };
   }
 }

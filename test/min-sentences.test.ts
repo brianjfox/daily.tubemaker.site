@@ -35,7 +35,7 @@ describe("sentences per story", () => {
     expect(ShowFieldsSchema.safeParse({ name: "X", prompt: "p", minSentences: 0 }).success).toBe(false);
     expect(ShowFieldsSchema.safeParse({ name: "X", prompt: "p", maxSentences: 13 }).success).toBe(false);
     const { call } = await fresh();
-    const page = (await call("GET", "/shows/ai-daily")).text;
+    const page = (await call("GET", "/shows/ai-daily/settings")).text;
     expect(page).toMatch(/name="minSentences"[^>]*value="3"/);
     expect(page).toMatch(/name="maxSentences"[^>]*value="6"/);
     const saved = await call("PUT", "/api/shows/ai-daily", { minSentences: 2, maxSentences: 4 });

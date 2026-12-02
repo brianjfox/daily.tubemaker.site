@@ -1,9 +1,11 @@
+import type { AiChoice, AiProvider } from "../show-types";
 import type { Source, Story } from "../types";
 
 export type FeedItem = { outlet: string; title: string; summary: string; url: string; publishedAt: string };
 
 export interface NewsService {
-  fetchSource(source: Source): Promise<FeedItem[]>;
+  /** A feed's items. A feed read successfully a short while ago is answered from memory; fresh reads it again regardless. */
+  fetchSource(source: Source, opts?: { fresh?: boolean }): Promise<FeedItem[]>;
   /** Extra items from a keyed news service, limited to the given outlets' sites. */
   fetchKeyed(sources: Source[], since: Date, terms?: string[]): Promise<FeedItem[]>;
 }
@@ -21,24 +23,31 @@ export type WriteRequest = {
   /** How many sentences each story may have (the show's setting; 3 to 6 when not given). */
   minSentences?: number;
   maxSentences?: number;
+  /** Who the show is written for, how much humor it has and the owner's notes on it (the show's Audience and Humor tabs). */
+  audience?: string;
+  humor?: "" | "none" | "light" | "moderate" | "strong";
+  humorNotes?: string;
   /** The owner's fixed opening and closing, spoken around the script; the writer must not add its own. */
   signOn: string;
   signOff: string;
   feedback?: string;
+  /** The AI service and model the show picked for writing; Anthropic and its default model when not given. */
+  ai?: AiChoice;
 };
 export interface WriterService {
   write(req: WriteRequest): Promise<string>;
   /** Feeds and search terms for a subject, as suggestions the owner checks (FR-47). */
-  suggestSources?(prompt: string): Promise<SourceSuggestion>;
+  suggestSources?(prompt: string, ai?: AiChoice): Promise<SourceSuggestion>;
   /** One short stock-library search phrase per story, in the stories' order: what could be filmed, not the news itself. */
-  footageTerms?(stories: { headline: string; text: string }[]): Promise<string[]>;
+  footageTerms?(stories: { headline: string; text: string }[], ai?: AiChoice): Promise<string[]>;
   /**
    * Looks at the candidates' preview pictures and picks the one that fits the story best, preferring
    * pictures with no words, captions, logos or watermarks on them. Returns its position, or undefined
    * when none fits.
    */
-  pickFootage?(req: { headline: string; text: string; kind: "video" | "photo"; previews: string[] }): Promise<number | undefined>;
-  test(): Promise<string>;
+  pickFootage?(req: { headline: string; text: string; kind: "video" | "photo"; previews: string[]; ai?: AiChoice }): Promise<number | undefined>;
+  /** Whether the saved key of a service is accepted (Anthropic when none is named). */
+  test(provider?: AiProvider): Promise<string>;
 }
 
 export type SourceSuggestion = { feeds: { name: string; url: string }[]; terms: string[] };
@@ -57,6 +66,8 @@ export interface HeygenService {
   listVoices(): Promise<Choice[]>;
   /** One multi-scene video: each scene its own presenter look, words and background picture. */
   create(req: HeygenRequest): Promise<string>;
+  /** The id of the workspace's one pronunciation glossary, or undefined when it has none. */
+  glossaryId?(): Promise<string | undefined>;
   /** Upload a picture once; HeyGen keeps it and returns its id. */
   uploadAsset(bytes: Uint8Array, name: string, mime: string): Promise<string>;
   /** The preview picture of an avatar look, for Check framing. */
@@ -69,10 +80,12 @@ export interface HeygenService {
   test(): Promise<string>;
 }
 
-export type ClipRequest = { avatarId: string; voiceId: string; engine: string; script: string; title: string; requestKey: string; mode: "transparent" | "green" };
+/** How the script is spoken: HeyGen's voice_settings as the show set them, and the workspace glossary when the show uses it. */
+export type Delivery = { voiceSettings?: Record<string, unknown>; brandGlossaryId?: string };
+export type ClipRequest = { avatarId: string; voiceId: string; engine: string; script: string; title: string; requestKey: string; mode: "transparent" | "green" } & Delivery;
 
 export type HeygenScene = { avatarId: string; script: string; backgroundAssetId: string };
-export type HeygenRequest = { voiceId: string; title: string; engine: string; requestKey: string; scenes: HeygenScene[] };
+export type HeygenRequest = { voiceId: string; title: string; engine: string; requestKey: string; scenes: HeygenScene[] } & Delivery;
 
 export type PriceSeries = { ticker: string; closes: { date: string; close: number }[] };
 export interface PriceService {

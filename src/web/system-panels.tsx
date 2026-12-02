@@ -102,7 +102,7 @@ function JobOutput({ job, kind }: { job?: Job; kind: JobKind }) {
 (function(){var el=document.getElementById(${JSON.stringify(id)});
 function poll(){fetch(${JSON.stringify(`/api/system/jobs/${kind}`)},{credentials:"same-origin"}).then(function(r){return r.json()}).then(function(j){
 el.textContent=j.output;el.scrollTop=el.scrollHeight;
-if(j.status==="running"){setTimeout(poll,1500)}else{location.hash=${JSON.stringify(kind === "https" ? "https" : "video-tools")};location.reload()}
+if(j.status==="running"){setTimeout(poll,1500)}else if(window.patchPage){window.patchPage()}else{location.reload()}
 }).catch(function(){setTimeout(poll,3000)})}
 setTimeout(poll,1000)})();
 </script>`)

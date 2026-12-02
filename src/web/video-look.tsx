@@ -132,7 +132,7 @@ export function FramingPage(p: { preview?: string; previewNote?: string; stamp: 
   const base = p.base ?? "/api/framing";
   const back = p.back ?? { href: "/settings", label: "Settings" };
   return (
-    <Page title="Check framing" nav="settings">
+    <Page title="Check framing" nav={p.back ? "dashboard" : "settings"}>
       <p>
         <a href={back.href}>← {back.label}</a>
       </p>

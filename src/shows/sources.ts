@@ -1,6 +1,7 @@
 import { PlainError } from "../retry";
 import type { NewsService, WriterService } from "../services/types";
 import type { Source } from "../types";
+import type { AiChoice } from "../show-types";
 
 /** At most this many suggested feeds are checked, each for at most this long. */
 export const MAX_CANDIDATES = 12;
@@ -13,9 +14,9 @@ export type Suggested = { feeds: Source[]; terms: string[]; dropped: string[] };
  * once, and those that cannot be read or have no stories are dropped. They are only suggestions:
  * the owner sees the list and edits it before saving.
  */
-export async function suggestSources(writer: WriterService, news: NewsService, prompt: string): Promise<Suggested> {
+export async function suggestSources(writer: WriterService, news: NewsService, prompt: string, ai?: AiChoice): Promise<Suggested> {
   if (!writer.suggestSources) throw new PlainError("The writing service cannot suggest sources.");
-  const raw = await writer.suggestSources(prompt);
+  const raw = await writer.suggestSources(prompt, ai);
   const seen = new Set<string>();
   const candidates: Source[] = [];
   for (const f of raw.feeds) {

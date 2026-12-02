@@ -17,7 +17,7 @@ export async function runFfmpeg(args: string[], opts: { timeoutMs?: number; onPr
   try {
     proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
   } catch (e) {
-    throw new MediaError(`ffmpeg could not be started (${(e as Error).message}). Press Download video tools on the Server page.`);
+    throw new MediaError(`ffmpeg could not be started (${(e as Error).message}). Press Download video tools on the Server tab in Settings.`);
   }
   const timer = setTimeout(() => proc.kill(), opts.timeoutMs ?? 60 * 60_000);
   const readOut = (async () => {
@@ -58,7 +58,7 @@ export async function ffprobe(path: string): Promise<Probe> {
     if ((await proc.exited) !== 0) throw new MediaError(`ffprobe could not read ${path.split("/").pop()}: ${(await new Response(proc.stderr).text()).trim().slice(0, 300)}`);
   } catch (e) {
     if (e instanceof MediaError) throw e;
-    throw new MediaError(`ffprobe could not be started (${(e as Error).message}). Press Download video tools on the Server page.`);
+    throw new MediaError(`ffprobe could not be started (${(e as Error).message}). Press Download video tools on the Server tab in Settings.`);
   }
   const j = JSON.parse(out || "{}");
   const streams: any[] = j.streams ?? [];
@@ -85,6 +85,6 @@ export async function checkFfmpeg(): Promise<{ ok: boolean; message: string }> {
     const missing = ["libx264", "libvpx-vp9"].filter((c) => !text.includes(`--enable-${c.replace("-vp9", "")}`));
     return { ok: true, message: `ffmpeg ${version} is ready${missing.length ? ` (may lack ${missing.join(", ")})` : ""}.` };
   } catch {
-    return { ok: false, message: "Video tools not ready: videos cannot be put together until the app has ffmpeg. Press Download video tools on the Server page (the app also downloads them by itself on first start)." };
+    return { ok: false, message: "Video tools not ready: videos cannot be put together until the app has ffmpeg. Press Download video tools on the Server tab in Settings (the app also downloads them by itself on first start)." };
   }
 }

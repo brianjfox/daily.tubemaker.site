@@ -1,33 +1,33 @@
-// Writing the script in turns driven by the optional /api/tick address (as the old Cloudflare app
-// was, FR-68), with the real writing-service client in front of a stand-in of the web: a service that never answers is given up after the time limit, rate limits (429) and overload
+// Writing the script in turns stepped by hand (the schedule's tick, then each unfinished run's next
+// turn), with the real writing-service client in front of a stand-in of the web: a service that never answers is given up after the time limit, rate limits (429) and overload
 // (529) are tried again on a later tick after a short pause, an unreadable answer counts as a failed
 // attempt, a request the host stopped is found and tried again once its short lease runs out, and
 // after three failures the episode fails with a plain message. Every attempt, its status, error and
 // time taken are kept on the episode and shown on its page.
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { clock, fakeControl, store, waitIdle } from "./helpers";
-import { sqliteD1 } from "./d1-sqlite";
+import { memoryDb } from "./sqlite-db";
 import type { Run } from "../src/types";
 import { realWriter } from "../src/services/real";
 
-const { driveInBackground, writeLeaseMs, MAX_WRITE_FAILURES } = await import("../src/pipeline/run");
+const { advanceActive, driveInBackground, writeLeaseMs, MAX_WRITE_FAILURES } = await import("../src/pipeline/run");
+const { tick } = await import("../src/scheduler");
 const { createApp } = await import("../src/app");
 const { useStorage } = await import("../src/store");
-const { d1Storage } = await import("../src/storage/d1");
+const { sqlStorage } = await import("../src/storage/sql");
 const { setLive } = await import("../src/golive");
 const { saveCapability } = await import("../src/heygen/presenter");
 afterAll(() => driveInBackground(true));
 const app = createApp();
-/** Requests go to the app; runs move on only through /api/tick, nothing in the background. */
-const worker = {
-  fetch: async (req: Request, env: { DB: ReturnType<typeof sqliteD1> }, _ctx: unknown) => {
-    useStorage(d1Storage(env.DB));
+/** Requests go to the app; runs move on only when the test steps them, nothing in the background. */
+const stepped = {
+  fetch: async (req: Request, env: { DB: ReturnType<typeof memoryDb> }, _ctx: unknown) => {
+    useStorage(sqlStorage(env.DB));
     driveInBackground(false);
     return app.fetch(req);
   },
 };
 
-process.env.TICK_TOKEN = "tick-secret";
 process.env.WRITE_TIMEOUT_MS = "150";
 afterAll(() => {
   delete process.env.WRITE_TIMEOUT_MS;
@@ -35,12 +35,12 @@ afterAll(() => {
 const realFetch = globalThis.fetch;
 const pending: Promise<unknown>[] = [];
 const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) };
-let env: { DB: ReturnType<typeof sqliteD1> };
+let env: { DB: ReturnType<typeof memoryDb> };
 let cookie = "";
 
 async function call(method: string, path: string, body?: unknown, auth = true) {
-  const res = await worker.fetch(
-    new Request(`https://news.example.workers.dev${path}`, {
+  const res = await stepped.fetch(
+    new Request(`https://news.example.com${path}`, {
       method,
       headers: { ...(auth ? { cookie } : {}), "content-type": "application/json" },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -56,12 +56,18 @@ async function call(method: string, path: string, body?: unknown, auth = true) {
   } catch {}
   return { status: res.status, json, text };
 }
-/** A pinger calling every minute. */
+/** A minute passes and everything due gets its turn. */
 const minute = async () => {
   clock.advance(60_000);
   await cron();
 };
-const cron = async () => expect((await call("POST", "/api/tick?token=tick-secret", undefined, false)).status).toBe(200);
+const cron = async () => {
+  useStorage(sqlStorage(env.DB));
+  driveInBackground(false);
+  await tick();
+  await advanceActive();
+  await Promise.all(pending.splice(0));
+};
 const episode = async (id: string) => (await call("GET", `/api/episodes/${id}`)).json.episode as Run;
 const page = async (id: string) => (await call("GET", `/episodes/${id}`)).text.replace(/&#39;/g, "'").replace(/&quot;/g, '"');
 
@@ -93,12 +99,12 @@ beforeEach(async () => {
   fakeControl.reset();
   clock.reset();
   sent = [];
-  env = { DB: sqliteD1() };
-  useStorage(d1Storage(env.DB));
+  env = { DB: memoryDb() };
+  useStorage(sqlStorage(env.DB));
   await setLive(true);
   await (await import("../src/setup")).seedTrial();
   await saveCapability("avatar-anna", { mode: "fallback" });
-  cookie = (await worker.fetch(new Request("https://news.example.workers.dev/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test-password" }) }), env, ctx)).headers
+  cookie = (await stepped.fetch(new Request("https://news.example.com/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test-password" }) }), env, ctx)).headers
     .get("set-cookie")!
     .split(";")[0]!;
   await call("PUT", "/api/settings", { timeZone: "UTC", runTime: "23:59" });

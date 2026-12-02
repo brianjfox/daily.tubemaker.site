@@ -1,14 +1,13 @@
 // The server program and its upkeep: it starts on PORT with its data under DATA_DIR and keeps it
-// across restarts; the import from the old Cloudflare app against a stand-in of Cloudflare's web
-// interface; nightly backups to a stand-in storage space; the secret-key export.
+// across restarts; nightly backups to a stand-in storage space; the secret-key export.
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clock, fakeControl, fresh, runNowAndWait, store, waitIdle } from "./helpers";
-import { sqliteD1 } from "./d1-sqlite";
-import { d1Storage } from "../src/storage/d1";
+import { memoryDb } from "./sqlite-db";
+import { sqlStorage } from "../src/storage/sql";
 import { serverStorage } from "../src/storage/server";
 import { useStorage } from "../src/store";
 import { backupControl, KEEP_BACKUPS, listBackups, runBackup, type Space } from "../src/ops/backup";
@@ -165,90 +164,6 @@ describe("the server program", () => {
       await proc.exited;
     }
   }, 60_000);
-});
-
-/** The old app's database, made the way the old app made it, and a stand-in of Cloudflare's query address over it. */
-async function oldApp(oldKey: string, posted: { date: string }) {
-  const oldDb = sqliteD1();
-  const keep = process.env.SECRET_KEY;
-  process.env.SECRET_KEY = oldKey;
-  useStorage(d1Storage(oldDb));
-  await store.saveSecrets({ heygenKey: "hg_old_KEY_123456789", anthropicKey: "sk-ant-old-987654321" });
-  await store.saveSettings({ ...(await store.settings()), runTime: "06:30", avatarId: "avatar-anna", voiceId: "voice-clear" });
-  const db = d1Storage(oldDb);
-  const now = new Date().toISOString();
-  await db.putShow({ id: "ai-daily", name: "AI Daily", prompt: "AI news", template: "", sources: [], searchTerms: [], avatarId: "avatar-anna", avatarType: "", avatarPreview: "", angledAvatarId: "", voiceId: "voice-clear", engine: "avatar_iv", signOn: "", signOff: "", background: null, privacy: "public", runTime: "", enabled: true, charts: false, minStories: 4, tickerSymbols: [], id_: undefined, createdAt: now, updatedAt: now } as any);
-  const run: Run = { id: `${posted.date}-1`, showId: "ai-daily", showName: "AI Daily", date: posted.date, trigger: "schedule", status: "posted", createdAt: now, attemptStartedAt: now, updatedAt: now, history: [], title: "Old post", youtube: { videoId: "old-yt", url: "https://www.youtube.com/watch?v=old-yt", privacy: "public", postedAt: now } };
-  await db.putRun(run, summarize(run));
-  const older: Run = { ...run, id: "2026-01-01-1", date: "2026-01-01", title: "Older post" };
-  await db.putRun(older, summarize(older));
-  const big = new Uint8Array(1_700_000).map((_, i) => (i * 7) % 256); // three pieces in D1
-  await db.putImage({ id: "background-old-1", kind: "background", mime: "image/png", bytes: big, createdAt: now });
-  process.env.SECRET_KEY = keep;
-  const snapshot = () => createHash("sha256").update(JSON.stringify(["runs", "docs", "shows", "images", "image_chunks"].map((t) => oldDb.sqlite.query(`SELECT * FROM ${t}`).all()))).digest("hex");
-  const queries: string[] = [];
-  globalThis.fetch = (async (input: any, init: any = {}) => {
-    const url = String(input);
-    if (!url.startsWith("https://api.cloudflare.com/client/v4/accounts/acc-1/d1/database/db-1/query")) return realFetch(input, init);
-    if (init.headers?.authorization !== "Bearer cf-read-token") return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 });
-    const { sql, params } = JSON.parse(init.body);
-    queries.push(sql);
-    expect(sql.trim().toUpperCase().startsWith("SELECT")).toBe(true);
-    const results = oldDb.sqlite.query(sql).all(...(params ?? []));
-    return Response.json({ success: true, errors: [], result: [{ results, success: true, meta: {} }] });
-  }) as typeof fetch;
-  return { snapshot, queries, big };
-}
-
-describe("import from the old app (FR-62, FR-63, IR-14)", () => {
-  test("counts old against here, copies everything with old ids, moves the keys with the old secret, repeats safely, never changes the old app; its posted day is not posted again", async () => {
-    const { call, dataDir } = await fresh({ runTime: "00:00" }, { mode: "transparent", live: false });
-    const today = localDateTime(clock.now(), "UTC").date;
-    const old = await oldApp("old-cloudflare-secret", { date: today });
-    useStorage(serverStorage(dataDir));
-    const before = old.snapshot();
-    const src = { accountId: "acc-1", databaseId: "db-1", token: "cf-read-token" };
-
-    const wrong = await call("POST", "/api/import/preview", { ...src, token: "nope" });
-    expect(wrong.status).toBe(400);
-    expect(wrong.json.error).toContain("refused the token");
-
-    const preview = await call("POST", "/api/import/preview", src);
-    expect(preview.status).toBe(200);
-    const row = (r: any, item: string) => r.rows.find((x: any) => x.item === item);
-    expect(row(preview.json, "episodes")).toMatchObject({ old: 2, here: 0, copied: 2 });
-    expect((await store.allRuns()).length).toBe(0); // nothing written
-
-    const first = await call("POST", "/api/import/run", { ...src, oldSecretKey: "old-cloudflare-secret" });
-    expect(first.status).toBe(200);
-    expect(row(first.json, "episodes")).toMatchObject({ old: 2, here: 2, copied: 2 });
-    expect(row(first.json, "pictures")).toMatchObject({ old: 1, here: 1, copied: 1 });
-    expect(row(first.json, "saved keys")).toMatchObject({ copied: 1 });
-    expect(first.json.unmatched).toEqual([]);
-    expect(await store.secret("heygenKey")).toBe("hg_old_KEY_123456789");
-    expect((await store.settings()).runTime).toBe("06:30");
-    expect(Buffer.from((await store.image("background-old-1"))!.bytes).equals(Buffer.from(old.big))).toBe(true);
-    expect((await store.getRun(`${today}-1`))!.youtube!.videoId).toBe("old-yt");
-
-    const second = await call("POST", "/api/import/run", { ...src, oldSecretKey: "old-cloudflare-secret" });
-    expect(row(second.json, "episodes")).toMatchObject({ here: 2, copied: 0, updated: 2 });
-    expect(row(second.json, "pictures")).toMatchObject({ copied: 0, skipped: 1 });
-    expect((await store.allRuns()).length).toBe(2);
-    expect(old.snapshot()).toBe(before); // the old app is untouched
-    expect(old.queries.every((q) => /^\s*select/i.test(q))).toBe(true);
-
-    // Without the old secret, the keys are left and the owner is told to re-enter them.
-    const noKey = await call("POST", "/api/import/preview", src);
-    expect(noKey.json.notes.join(" ")).toContain("re-enter your keys once in Settings");
-    expect((await call("GET", "/api/import/log")).json.log).toHaveLength(2);
-
-    // Going live: the show the old app posted today is not made again today.
-    await setLive(true);
-    await tick();
-    await waitIdle();
-    expect((await store.allRuns()).filter((r) => r.date === today)).toHaveLength(1);
-    expect((await call("GET", "/server")).text).toContain("Import from the old app");
-  });
 });
 
 describe("backups (NFR-9)", () => {

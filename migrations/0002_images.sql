@@ -1,4 +1,4 @@
--- Pictures the app makes or keeps: the owner's background and one picture per scene. A D1 row holds
+-- Pictures the app makes or keeps: the owner's background and one picture per scene. A row holds
 -- at most about 2 MB, so each image is stored in pieces of base64 text (about 1 MB each).
 CREATE TABLE images (
   id TEXT PRIMARY KEY,

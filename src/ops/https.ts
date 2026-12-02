@@ -339,7 +339,7 @@ export async function renewIfDue(): Promise<"not-due" | "renewed" | "failed" | "
     await patchAcme({ failNotifiedAt: now.toISOString() });
     await notifyOwner(
       "the HTTPS certificate could not be renewed",
-      `Renewing the certificate for ${st.domain} failed: ${job.message}\n\nThe current certificate ends on ${cert.notAfter.toISOString().slice(0, 10)}. The app tries again every 12 hours; press Get certificate on the Server page to try now.`,
+      `Renewing the certificate for ${st.domain} failed: ${job.message}\n\nThe current certificate ends on ${cert.notAfter.toISOString().slice(0, 10)}. The app tries again every 12 hours; press Get certificate on the Server tab in Settings to try now.`,
     );
   }
   return "failed";

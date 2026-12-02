@@ -1,11 +1,11 @@
-// The server's SQLite database with the D1-style calls, in memory, with the app's migrations applied,
+// The server's SQLite database in memory, with the app's migrations applied,
 // so the tests run the app's real SQL.
 import { Database } from "bun:sqlite";
-import { d1Compat, migrate } from "../src/db/sqlite";
+import { sqlCalls, migrate } from "../src/db/sqlite";
 export { applyMigration, migrationFiles, MIGRATIONS_DIR } from "../src/db/sqlite";
 
-export function sqliteD1(given?: Database) {
+export function memoryDb(given?: Database) {
   const db = given ?? new Database(":memory:");
   if (!given) migrate(db);
-  return d1Compat(db);
+  return sqlCalls(db);
 }

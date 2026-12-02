@@ -5,9 +5,11 @@ import { ACTIVE, STATUS_LABEL, STEP_LABEL, type Run, type RunSummary, type Setti
 import { composeProgress } from "../pipeline/composite";
 import type { Choice } from "../services/types";
 import { raw } from "hono/html";
-import { Flash, Page, StatusBadge, StoryAgeNote, fmtDateTime, fmtDay } from "./layout";
+import { Flash, Page, SettingsTabs, StatusBadge, StoryAgeNote, fmtDateTime, fmtDay } from "./layout";
 import { BackgroundSection, EpisodeScenes, VideoLookFields } from "./video-look";
 import { DEFAULT_PROMPT } from "../shows/defaultPrompt";
+import { choiceText } from "../services/ai-providers";
+import { paceOf, voiceText } from "../heygen/voice";
 
 type Msg = { msg?: string; kind?: string };
 
@@ -94,7 +96,7 @@ function ChangePassword({ fromEnvironment }: { fromEnvironment: boolean }) {
   );
 }
 
-function ReconnectNotice({ show }: { show: boolean }) {
+export function ReconnectNotice({ show }: { show: boolean }) {
   if (!show) return null;
   return (
     <div class="notice warn" role="alert" data-testid="reconnect-youtube">
@@ -107,84 +109,77 @@ function ReconnectNotice({ show }: { show: boolean }) {
 export type EpisodesView = {
   runs: RunSummary[];
   settings: Settings;
-  nextRun: string;
-  reconnect: boolean;
-  fake: boolean;
-  /** Why videos cannot be put together on this server (ffmpeg missing), if so. */
-  composeProblem?: string;
-  monthCount: number;
-  monthCost: number;
-  /** Every show, for the Run now picker, with the one picked last time first. */
-  shows?: { id: string; name: string; enabled: boolean; nextRun: string }[];
-  lastShow?: string;
   filter?: { id: string; name: string; deleted: boolean }[];
   filterShow?: string;
-  costByShow?: { name: string; count: number; cost: number }[];
 } & Msg;
 
-export function EpisodesPage(p: EpisodesView) {
-  const tz = p.settings.timeZone;
-  const active = p.runs.some((r) => ACTIVE.includes(r.status));
-  const shows = p.shows ?? [];
+/** The table of episodes, newest first; the Show column is left out inside one show's own pages. */
+export function EpisodeTable({ runs, showColumn = true }: { runs: RunSummary[]; showColumn?: boolean }) {
   return (
-    <Page title="Episodes" nav="episodes" refresh={active ? 10 : undefined}>
+    <table class="list" data-testid="episodes">
+      <thead>
+        <tr>
+          <th scope="col">Date</th>
+          {showColumn ? <th scope="col">Show</th> : null}
+          <th scope="col">Title</th>
+          <th scope="col">Status</th>
+          <th scope="col">Length</th>
+          <th scope="col">YouTube</th>
+        </tr>
+      </thead>
+      <tbody>
+        {runs.map((r) => (
+          <tr {...menuAttrs(r)} data-key={`ep-${r.id}`} data-testid="episode-row">
+            <td data-label="Date" class="num">
+              {fmtDay(r.date)}
+            </td>
+            {showColumn ? (
+              <td data-label="Show" data-testid="episode-show">
+                {r.showName}
+              </td>
+            ) : null}
+            <td data-label="Title">
+              <a href={`/episodes/${r.id}`}>{r.title || (r.status === "skipped" ? "No news, skipped" : `Episode ${r.id}`)}</a>
+            </td>
+            <td data-label="Status">
+              <StatusBadge status={r.status} />
+            </td>
+            <td data-label="Length" class="num">
+              {r.video ? formatDuration(r.video.durationSec) : "–"}
+            </td>
+            <td data-label="YouTube">
+              {r.youtube ? (
+                <a href={r.youtube.url} target="_blank" rel="noopener">
+                  Watch
+                </a>
+              ) : (
+                <span class="muted">–</span>
+              )}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** Every show's episodes in one list, with those of deleted and renamed shows (FR-43). Reached from the Dashboard. */
+export function EpisodesPage(p: EpisodesView) {
+  const active = p.runs.some((r) => ACTIVE.includes(r.status));
+  return (
+    <Page title="All episodes" nav="dashboard" refresh={active ? 10 : undefined}>
+      <p>
+        <a href="/">← Dashboard</a>
+      </p>
       <div class="head">
         <div>
-          <h1>Episodes</h1>
-          <p class="sub">
-            Next automatic run {p.nextRun} ({tz}). Posting: {p.settings.preview ? "waits for your approval" : "automatic"}.
-          </p>
+          <h1>All episodes</h1>
+          <p class="sub">Every show's episodes in one list, including those of shows that were deleted or renamed.</p>
         </div>
-        <form method="post" action="/run-now" class="row">
-          {shows.length ? (
-            <>
-              <label for="run-show" class="small" style="margin:0">
-                Show
-              </label>
-              <select id="run-show" name="showId" data-testid="run-show" style="width:auto">
-                {shows.map((s) => (
-                  <option value={s.id} selected={s.id === p.lastShow}>
-                    {s.name}
-                    {s.enabled ? "" : " (off)"}
-                  </option>
-                ))}
-                <option value="all">Run all enabled shows</option>
-              </select>
-            </>
-          ) : null}
-          <button class="btn primary" type="submit" data-testid="run-now">
-            Run now
-          </button>
-        </form>
       </div>
-      {shows.some((s) => s.enabled) ? (
-        <p class="small muted" data-testid="next-runs">
-          Next runs:{" "}
-          {shows
-            .filter((s) => s.enabled)
-            .map((s) => `${s.name} ${s.nextRun}`)
-            .join(" · ")}
-        </p>
-      ) : null}
       <Flash msg={p.msg} kind={p.kind} />
-      <ReconnectNotice show={p.reconnect} />
-      {p.composeProblem ? (
-        <div class="notice warn" role="alert" data-testid="ffmpeg-missing">
-          {p.composeProblem} <a href="/server">Server page</a>
-        </div>
-      ) : null}
-      {p.fake ? (
-        <div class="notice warn">Trial mode: news, writing, HeyGen and YouTube are stand-ins. Nothing is posted and nothing is charged.</div>
-      ) : null}
-      <p class="muted small">
-        This month: {p.monthCount} video{p.monthCount === 1 ? "" : "s"} made
-        {p.settings.monthlyVideoLimit ? ` of ${p.settings.monthlyVideoLimit} allowed` : ""}, estimated cost ${p.monthCost.toFixed(2)}.
-        {p.costByShow && p.costByShow.length > 1 ? (
-          <span data-testid="cost-by-show"> By show: {p.costByShow.map((c) => `${c.name} ${c.count} (${"$"}${c.cost.toFixed(2)})`).join(", ")}.</span>
-        ) : null}
-      </p>
       {p.filter && p.filter.length > 1 ? (
-        <form method="get" action="/" class="row" style="margin-bottom:12px">
+        <form method="get" action="/episodes" class="row" style="margin-bottom:12px">
           <label for="show-filter" style="margin:0">
             Show
           </label>
@@ -202,54 +197,7 @@ export function EpisodesPage(p: EpisodesView) {
           </button>
         </form>
       ) : null}
-      <div class="card" style="padding:4px 16px">
-        {p.runs.length === 0 ? (
-          <p data-testid="empty">No episodes yet. The first one runs {p.nextRun}, or press Run now.</p>
-        ) : (
-          <table class="list" data-testid="episodes">
-            <thead>
-              <tr>
-                <th scope="col">Date</th>
-                <th scope="col">Show</th>
-                <th scope="col">Title</th>
-                <th scope="col">Status</th>
-                <th scope="col">Length</th>
-                <th scope="col">YouTube</th>
-              </tr>
-            </thead>
-            <tbody>
-              {p.runs.map((r) => (
-                <tr {...menuAttrs(r)} data-testid="episode-row">
-                  <td data-label="Date" class="num">
-                    {fmtDay(r.date)}
-                  </td>
-                  <td data-label="Show" data-testid="episode-show">
-                    {r.showName}
-                  </td>
-                  <td data-label="Title">
-                    <a href={`/episodes/${r.id}`}>{r.title || (r.status === "skipped" ? "No news, skipped" : `Episode ${r.id}`)}</a>
-                  </td>
-                  <td data-label="Status">
-                    <StatusBadge status={r.status} />
-                  </td>
-                  <td data-label="Length" class="num">
-                    {r.video ? formatDuration(r.video.durationSec) : "–"}
-                  </td>
-                  <td data-label="YouTube">
-                    {r.youtube ? (
-                      <a href={r.youtube.url} target="_blank" rel="noopener">
-                        Watch
-                      </a>
-                    ) : (
-                      <span class="muted">–</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      <div class="card" style="padding:4px 16px">{p.runs.length === 0 ? <p data-testid="empty">No episodes yet.</p> : <EpisodeTable runs={p.runs} />}</div>
       {p.runs.length ? <p class="small muted">Right-click an episode to post its video or delete it.</p> : null}
       <EpisodeMenu />
     </Page>
@@ -271,7 +219,7 @@ function menuAttrs(run: { id: string; status: Run["status"]; video?: unknown; yo
 export function EpisodeMenu() {
   return (
     <>
-      <div id="episode-menu" class="ctx" role="menu" hidden>
+      <div id="episode-menu" class="ctx" role="menu" hidden data-keep>
         <form method="post" action="#">
           <button role="menuitem" type="submit" data-testid="menu-post">
             Post video
@@ -317,7 +265,7 @@ export function EpisodeMenu() {
 export function ConfirmDeletePage({ run, info }: { run: Run; info: { allowed: boolean; message: string } }) {
   const back = `/episodes/${encodeURIComponent(run.id)}`;
   return (
-    <Page title="Delete episode?" nav="episodes">
+    <Page title="Delete episode?" nav="dashboard">
       <div class="card" style="max-width:600px">
         <h1>{info.allowed ? "Delete this episode?" : "Can't delete yet"}</h1>
         {run.youtube && info.allowed ? (
@@ -346,7 +294,7 @@ export function ConfirmDeletePage({ run, info }: { run: Run; info: { allowed: bo
 
 export function ConfirmApprovePage({ id, message }: { id: string; message: string }) {
   return (
-    <Page title="Post anyway?" nav="episodes">
+    <Page title="Post anyway?" nav="dashboard">
       <div class="card" style="max-width:560px">
         <h1>Post while not live?</h1>
         <p data-testid="confirm-message">{message}</p>
@@ -365,9 +313,9 @@ export function ConfirmApprovePage({ id, message }: { id: string; message: strin
   );
 }
 
-export function ConfirmRunPage({ message, showId }: { message: string; showId?: string }) {
+export function ConfirmRunPage({ message, showId, from }: { message: string; showId?: string; /** The show page Run now was pressed on, to go back to. */ from?: string }) {
   return (
-    <Page title="Run again?" nav="episodes">
+    <Page title="Run again?" nav="dashboard">
       <div class="card" style="max-width:560px">
         <h1>Run again today?</h1>
         <p data-testid="confirm-message">{message}</p>
@@ -375,11 +323,12 @@ export function ConfirmRunPage({ message, showId }: { message: string; showId?: 
           <form method="post" action="/run-now">
             <input type="hidden" name="confirm" value="1" />
             {showId ? <input type="hidden" name="showId" value={showId} /> : null}
+            {from ? <input type="hidden" name="from" value={from} /> : null}
             <button class="btn primary" type="submit">
               Yes, run again
             </button>
           </form>
-          <a class="btn" href="/">
+          <a class="btn" href={from ? `/shows/${from}` : "/"}>
             Cancel
           </a>
         </div>
@@ -445,7 +394,7 @@ function NowPanel({ run }: { run: Run }) {
       <br />
       <span class="small muted" data-testid="heartbeat">
         {quiet !== undefined ? `Last sign of work: ${quiet < 3 ? "just now" : `${spanText(quiet)} ago`}. ` : ""}
-        This page loads itself again every 5 seconds.
+        This page keeps itself up to date every 5 seconds.
         {run.status === "composing" ? " While composing, progress is noted every 5 seconds; more than a minute without a sign of work means something is wrong." : ""}
       </span>
     </div>
@@ -520,9 +469,9 @@ function WritingAttempts({ run, tz }: { run: Run; tz: string }) {
   );
 }
 
-export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run; settings: Settings; reconnect: boolean } & Msg) {
+export function EpisodePage({ run, settings, reconnect, showId, msg, kind }: { run: Run; settings: Settings; reconnect: boolean; /** The episode's show, when it still exists: the page leads back to it. */ showId?: string } & Msg) {
   const tz = settings.timeZone;
-  // Every step that is still being worked on, composing included: the page then loads itself again every few seconds.
+  // Every step that is still being worked on, composing included: the page then keeps itself up to date every few seconds.
   const active = ACTIVE.includes(run.status);
   const action = (name: string, label: string, cls = "btn") => (
     <form method="post" action={`/episodes/${run.id}/${name}`}>
@@ -534,10 +483,8 @@ export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run;
   const failed = run.status === "failed";
   const canStartOver = !run.youtube && ["failed", "needs_attention", "rejected", "skipped"].includes(run.status);
   return (
-    <Page title={run.title || `Episode ${run.id}`} nav="episodes" refresh={active ? 5 : undefined}>
-      <p>
-        <a href="/">← All episodes</a>
-      </p>
+    <Page title={run.title || `Episode ${run.id}`} nav="dashboard" refresh={active ? 5 : undefined}>
+      <p data-testid="episode-back">{showId ? <a href={`/shows/${showId}`}>← {run.showName ?? "The show"}: episodes</a> : <a href="/episodes">← All episodes</a>}</p>
       <EpisodeMenu />
       <div class="head">
         <div>
@@ -604,6 +551,26 @@ export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run;
             <dd>{run.show.charts ? "On" : "Off"}</dd>
             <dt>Sources</dt>
             <dd>{[...run.show.sources.filter((x) => x.enabled).map((x) => x.name), ...run.show.searchTerms.filter((t) => t.enabled).map((t) => `“${t.text}”`)].join(", ") || "–"}</dd>
+            {run.show.audience ? (
+              <>
+                <dt>Audience</dt>
+                <dd style="white-space:pre-wrap">{run.show.audience}</dd>
+              </>
+            ) : null}
+            {run.show.humor || run.show.humorNotes ? (
+              <>
+                <dt>Humor</dt>
+                <dd>{[run.show.humor ? run.show.humor[0]!.toUpperCase() + run.show.humor.slice(1) : "", run.show.humor === "none" ? "" : run.show.humorNotes].filter(Boolean).join(": ")}</dd>
+              </>
+            ) : null}
+            <dt>Voice delivery</dt>
+            <dd data-testid="snapshot-voice">
+              {voiceText(run.show.voice)}
+              {run.show.pronunciations?.length ? `; ${run.show.pronunciations.length} pronunciation${run.show.pronunciations.length === 1 ? "" : "s"} (${run.show.pronunciations.map((p) => `${p.term} as “${p.say}”`).join(", ")})` : ""}
+              {run.show.heygenGlossary ? "; HeyGen workspace glossary" : ""}
+            </dd>
+            <dt>Script written by</dt>
+            <dd data-testid="snapshot-ai">{choiceText(run.show.ai?.write)}</dd>
             <dt>Sign-on</dt>
             <dd>{run.show.signOn}{run.show.signOnInherited ? " (global)" : ""}</dd>
             <dt>Sign-off</dt>
@@ -658,7 +625,7 @@ export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run;
                   : "–"}
             </dd>
             <dt>Script</dt>
-            <dd>{run.scriptWords ? `${run.scriptWords} words, about ${formatDuration((run.scriptWords / settings.wordsPerMinute) * 60)}` : "–"}</dd>
+            <dd>{run.scriptWords ? `${run.scriptWords} words, about ${formatDuration((run.scriptWords / paceOf(settings.wordsPerMinute, run.show)) * 60)}` : "–"}</dd>
           </dl>
         </section>
         {run.fallbackNote ? (
@@ -706,7 +673,7 @@ export function EpisodePage({ run, settings, reconnect, msg, kind }: { run: Run;
         {run.status === "review" ? (
           <form method="post" action={`/episodes/${run.id}/script`}>
             <label for="script">Edit before approving (saving makes the video again with the new script, at HeyGen's usual cost)</label>
-            <p class="hint">Keep the lines with only --- between stories. The sign-on and sign-off are set in Settings.</p>
+            <p class="hint">Keep the lines with only --- between stories. The sign-on and sign-off are set in the show's Settings tab, or in the global Settings.</p>
             <textarea id="script" name="script" style="min-height:320px">
               {run.script}
             </textarea>
@@ -808,8 +775,6 @@ export type SettingsView = {
   secretEndings?: Partial<Record<string, string>>;
   /** Why the saved keys cannot be read, when they cannot. */
   secretsProblem?: string;
-  /** Set when making pictures was cut off by the host's processing-time limit. */
-  cpuLimit?: { at: string; runId: string };
   avatars?: Choice[];
   voices?: Choice[];
   choicesError?: string;
@@ -895,20 +860,14 @@ export function SettingsPage(v: SettingsView) {
       <div class="head">
         <div>
           <h1>Settings</h1>
-          <p class="sub">Changes apply from the next run.</p>
+          <p class="sub">What every show shares. Changes apply from the next run.</p>
         </div>
       </div>
+      <SettingsTabs current="general" />
       <Flash msg={v.msg} kind={v.kind} />
       {v.secretsProblem ? (
         <div class="notice err" role="alert" data-testid="secrets-problem">
           {v.secretsProblem}
-        </div>
-      ) : null}
-      {v.cpuLimit ? (
-        <div class="notice err" role="alert" data-testid="cpu-limit">
-          The Worker ran out of processing time making pictures (on {fmtDateTime(v.cpuLimit.at, s.timeZone)}, <a href={`/episodes/${v.cpuLimit.runId}`}>this episode</a>). This happens on the
-          Cloudflare Workers free plan, which allows only 10 milliseconds of processing per request, while each picture needs about half a second, so the Cloudflare Workers Paid plan is
-          needed. Upgrade in the Cloudflare dashboard (Workers and Pages, Plans), then press Retry on the episode. This note goes away once a picture is made.
         </div>
       ) : null}
       <ReconnectNotice show={v.reconnect} />
@@ -972,8 +931,8 @@ export function SettingsPage(v: SettingsView) {
           <section class="card" aria-labelledby="h-video">
             <h2 id="h-video">Presenter and video</h2>
             <p class="notice small" data-testid="per-show-note">
-              Each show has its own avatar, voice, engine, news sources, YouTube visibility and optional run time. Set them on the{" "}
-              <a href="/shows">Shows page</a>.
+              Each show has its own avatar, voice, engine, news sources, YouTube visibility and optional run time. Open a show from the{" "}
+              <a href="/#shows">Dashboard</a> and set them on its Settings tab.
             </p>
             <label for="wordsPerMinute">Speaking pace (words a minute)</label>
             <input id="wordsPerMinute" name="wordsPerMinute" type="number" min="80" max="250" value={String(s.wordsPerMinute)} />
@@ -1005,6 +964,18 @@ export function SettingsPage(v: SettingsView) {
             <div>
               <SecretField name="heygenKey" label="HeyGen API key" ending={v.secretEndings?.heygenKey} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.heygenKey ?? false} />
               <SecretField name="anthropicKey" label="AI writing service key (Anthropic)" ending={v.secretEndings?.anthropicKey} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.anthropicKey ?? false} />
+              <SecretField
+                name="openaiKey"
+                label="OpenAI key (optional)"
+                ending={v.secretEndings?.openaiKey} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.openaiKey ?? false}
+                hint="Only needed by a show that picks OpenAI for writing, suggesting sources or choosing clips (on the show's Settings tab)."
+              />
+              <SecretField
+                name="veniceKey"
+                label="Venice key (optional)"
+                ending={v.secretEndings?.veniceKey} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.veniceKey ?? false}
+                hint="Only needed by a show that picks Venice."
+              />
               <SecretField name="newsApiKey" label="News service key (NewsAPI, optional)" ending={v.secretEndings?.newsApiKey} unreadable={Boolean(v.secretsProblem)} saved={v.secrets.newsApiKey ?? false} />
               <SecretField
                 name="priceApiKey"
@@ -1058,6 +1029,8 @@ export function SettingsPage(v: SettingsView) {
         <div class="row">
           <TestButton service="news" label="Test news sources" />
           <TestButton service="writer" label="Test AI writing" />
+          <TestButton service="openai" label="Test OpenAI" />
+          <TestButton service="venice" label="Test Venice" />
           <TestButton service="heygen" label="Test HeyGen" />
           <TestButton service="youtube" label="Test YouTube" />
           <TestButton service="email" label="Test email" />

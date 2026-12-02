@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { clock, fakeControl, fresh, reopen, runNowAndWait, store, waitIdle } from "./helpers";
 import { tick } from "../src/scheduler";
 import { driveInBackground } from "../src/pipeline/run";
-import { d1Storage } from "../src/storage/d1";
+import { sqlStorage } from "../src/storage/sql";
 import { summarize, type Run } from "../src/types";
-import { sqliteD1 } from "./d1-sqlite";
+import { memoryDb } from "./sqlite-db";
 
 type Call = Awaited<ReturnType<typeof fresh>>["call"];
 
@@ -32,7 +32,7 @@ describe("deleting an episode", () => {
     expect((await call("GET", `/api/episodes/${episode.id}`)).json.actions.delete).toBe(true);
 
     // Episodes list: each row opens the right-click menu with Delete episode.
-    const listPage = (await call("GET", "/")).text;
+    const listPage = (await call("GET", "/shows/ai-daily")).text;
     expect(listPage).toContain(`data-episode-menu="/episodes/${episode.id}/delete"`);
     expect(listPage).toContain("Delete episode");
     const menuScript = listPage.match(/<script>\s*(\(function \(\) \{\s*var menu = document\.getElementById\("episode-menu"\)[\s\S]*?)<\/script>/)?.[1];
@@ -62,6 +62,8 @@ describe("deleting an episode", () => {
     const done = await postForm(app, cookie, `/episodes/${episode.id}/delete`, { confirm: "1" });
     expect(done.status).toBe(303);
     expect(decodeURIComponent(done.headers.get("location")!)).toContain("Its YouTube video was not touched");
+    // Back to the episodes of the show it belonged to.
+    expect(done.headers.get("location")).toMatch(/^\/shows\/ai-daily\?/);
     expect((await call("GET", `/api/episodes/${episode.id}`)).status).toBe(404);
     expect(await list(call)).toHaveLength(0);
     for (const id of imageIds) expect(await store.image(id)).toBeUndefined();
@@ -95,7 +97,7 @@ describe("deleting an episode", () => {
 
   test("an episode still being made cannot be deleted", async () => {
     const { app, cookie, call } = await fresh();
-    driveInBackground(false); // the run stays "Waiting", as on Cloudflare between ticks
+    driveInBackground(false); // the run stays "Waiting": nothing moves it on
     const r = await call("POST", "/api/runs", {});
     const id = r.json.episode.id;
     expect((await call("GET", `/api/episodes/${id}`)).json.actions.delete).toBe(false);
@@ -177,8 +179,8 @@ describe("deleting an episode", () => {
     expect((await call("DELETE", "/api/episodes/nope", { confirm: true })).status).toBe(404);
   });
 
-  test("on Cloudflare's database the record is removed and the rest kept", async () => {
-    const db = d1Storage(sqliteD1());
+  test("in an SQL database the record is removed and the rest kept", async () => {
+    const db = sqlStorage(memoryDb());
     const run = (id: string): Run => ({ id, date: "2026-01-02", trigger: "manual", status: "posted", createdAt: "t", attemptStartedAt: "t", updatedAt: "t", history: [] });
     await db.putRun(run("a"), summarize(run("a")));
     await db.putRun(run("b"), summarize(run("b")));

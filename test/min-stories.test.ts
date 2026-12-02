@@ -175,7 +175,7 @@ describe("minimum number of stories", () => {
       expect(r.status).toBe(400);
       expect(r.json.error).toContain("The minimum number of stories must be a whole number from 1 to 7");
     }
-    const edit = (await call("GET", `/shows/${show.id}`)).text;
+    const edit = (await call("GET", `/shows/${show.id}/settings`)).text;
     expect(edit).toContain('name="minStories"');
     expect((await call("PUT", `/api/shows/${show.id}`, { minStories: 2 })).json.show.minStories).toBe(2);
     // Another show keeps the default.

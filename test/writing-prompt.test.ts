@@ -6,10 +6,10 @@ import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeControl, fresh, runNowAndWait } from "./helpers";
-import { applyMigration, migrationFiles, sqliteD1 } from "./d1-sqlite";
+import { applyMigration, migrationFiles, memoryDb } from "./sqlite-db";
 import { checkTemplate, composePrompt, DATA_END, DATA_START, DEFAULT_TEMPLATE, instructionsText, MATERIAL_RULE, newsMaterial } from "../src/pipeline/compose";
 import { writingPromptDoc } from "../scripts/writing-prompt-doc";
-import { d1Storage } from "../src/storage/d1";
+import { sqlStorage } from "../src/storage/sql";
 import { useStorage } from "../src/store";
 import { allShows, updateShow } from "../src/shows/store";
 import type { WriteRequest } from "../src/services/types";
@@ -111,7 +111,7 @@ Details: Summary 2.
     const { call } = await formCaller();
     await runNowAndWait(call);
     const req = fakeControl.writeRequests[0]!;
-    const page = (await call("GET", "/shows/ai-daily")).text;
+    const page = (await call("GET", "/shows/ai-daily/settings")).text;
     expect(page).toContain("Full instructions sent to the writing service");
     expect(textareaOf(page)).toBe(DEFAULT_TEMPLATE);
     expect(page).toContain("This show uses the built-in instructions.");
@@ -133,7 +133,7 @@ Details: Summary 2.
     expect(saved.status).toBe(303);
     expect(saved.location).toContain("Show saved");
     expect((await call("GET", "/api/shows/ai-daily")).json.show.template).toBe(PIRATE);
-    const page = (await call("GET", "/shows/ai-daily")).text;
+    const page = (await call("GET", "/shows/ai-daily/settings")).text;
     expect(textareaOf(page)).toBe(PIRATE);
     expect(page).toContain("This show uses its own edited instructions.");
     // Another show is not changed.
@@ -186,7 +186,7 @@ Details: Summary 2.
     const warned = await form("/shows/ai-daily", await editorForm({ template: plain }));
     expect(warned.status).toBe(303);
     for (const w of ["HEADLINE:", "TICKER:", "{maximum words}", "{sign-on}"]) expect(warned.location).toContain(w);
-    const page = (await call("GET", "/shows/ai-daily")).text;
+    const page = (await call("GET", "/shows/ai-daily/settings")).text;
     expect(page).toContain('data-testid="template-warnings"');
     expect(unescape(page)).toContain("never a stock chart");
     const check = await call("POST", "/api/shows/ai-daily/template/check", { template: noDashes });
@@ -202,7 +202,7 @@ Details: Summary 2.
     const show = (await call("GET", "/api/shows/ai-daily")).json;
     expect(show.show).toMatchObject({ template: "", prompt: "My own subject." });
     expect(show.template).toMatchObject({ text: DEFAULT_TEMPLATE, customised: false, problems: [] });
-    expect(textareaOf((await call("GET", "/shows/ai-daily")).text)).toBe(DEFAULT_TEMPLATE);
+    expect(textareaOf((await call("GET", "/shows/ai-daily/settings")).text)).toBe(DEFAULT_TEMPLATE);
     // Saving the default text unchanged keeps the show on the built-in one.
     await call("PUT", "/api/shows/ai-daily", { template: `${DEFAULT_TEMPLATE}\r\n` });
     expect((await call("GET", "/api/shows/ai-daily")).json.show.template).toBe("");
@@ -247,7 +247,7 @@ Details: Summary 2.
     const old = { id: "ai-daily", name: "AI Daily", prompt: "Old prompt.", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
     db.query("INSERT INTO shows (id, name, data, created_at) VALUES (?, ?, ?, ?)").run(old.id, old.name, JSON.stringify(old), old.createdAt);
     for (const f of files.filter((f) => f >= templateFile)) applyMigration(db, f);
-    useStorage(d1Storage(sqliteD1(db)));
+    useStorage(sqlStorage(memoryDb(db)));
     const [show] = await allShows();
     expect(show).toMatchObject({ id: "ai-daily", prompt: "Old prompt.", template: "" });
     await updateShow("ai-daily", { template: PIRATE });
@@ -257,7 +257,7 @@ Details: Summary 2.
 
   test("the page's live check, run as the browser runs it, warns and refuses exactly as saving does", async () => {
     const { call } = await formCaller();
-    const html = (await call("GET", "/shows/ai-daily")).text;
+    const html = (await call("GET", "/shows/ai-daily/settings")).text;
     const js = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!).find((s) => s.includes("template-check"))!;
     type El = { value: string; textContent: string; className: string; children: El[]; on: Record<string, () => void>; [k: string]: unknown };
     const el = (): El => ({

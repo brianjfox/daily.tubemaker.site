@@ -77,7 +77,7 @@ export async function nextRunAt(): Promise<string> {
   const todays = await dayDone(date);
   const enabled = (await activeShows()).filter((sh) => sh.enabled);
   if (!enabled.length) return "not scheduled: no show is switched on";
-  if (!(await isLive())) return "not scheduled: the schedule is off until you go live (Server page)";
+  if (!(await isLive())) return "not scheduled: the schedule is off until you go live (Settings, Server tab)";
   const texts = enabled.map((sh) => nextRunText(sh, s, todays, time));
   const today = texts.filter((t) => t.startsWith("today")).sort();
   return today[0] ?? texts.sort()[0]!;

@@ -1,11 +1,11 @@
-// Where the server version keeps its data: the SQLite database for records (the same tables and SQL
-// as the old Cloudflare D1 app) and the disk for picture bytes.
+// Where the server version keeps its data: the SQLite database for records and the disk
+// for picture bytes.
 import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { d1Compat, databasePath, openDatabase } from "../db/sqlite";
+import { sqlCalls, databasePath, openDatabase } from "../db/sqlite";
 import { files } from "../files/store";
-import { d1Storage } from "./d1";
+import { sqlStorage } from "./sql";
 import type { Storage } from "./types";
 
 export type ServerStorage = Storage & { sqlite: Database };
@@ -21,8 +21,8 @@ export function database(): Database {
 export function serverStorage(dataDir: string, given?: Database): ServerStorage {
   const sqlite = given ?? openDatabase(databasePath(dataDir));
   current = sqlite;
-  const d1 = d1Compat(sqlite);
-  const base = d1Storage(d1);
+  const db = sqlCalls(sqlite);
+  const base = sqlStorage(db);
   return {
     ...base,
     sqlite,

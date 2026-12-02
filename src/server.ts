@@ -59,7 +59,7 @@ const keySource = ensureSecretKey(dataDir);
 if (keySource === "created")
   log.info(`A new key that unlocks saved credentials was made and kept in ${keyFilePath(dataDir)}. Keep a copy: run "bun run export-secret-key".`);
 
-startFileLogs(resolve(dataDir, "logs"), () => [process.env.DASHBOARD_PASSWORD ?? "", process.env.SECRET_KEY ?? "", process.env.SPACES_SECRET ?? "", process.env.CF_API_TOKEN ?? ""]);
+startFileLogs(resolve(dataDir, "logs"), () => [process.env.DASHBOARD_PASSWORD ?? "", process.env.SECRET_KEY ?? "", process.env.SPACES_SECRET ?? ""]);
 useStorage(serverStorage(dataDir));
 useMailer(nodemailerMailer);
 // A restart in the middle of an episode leaves that episode's lease behind (up to 3 hours while

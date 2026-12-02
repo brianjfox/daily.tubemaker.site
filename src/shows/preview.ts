@@ -1,3 +1,4 @@
+import { paceOf } from "../heygen/voice";
 import { clock } from "../config";
 import { chooseStories, DEFAULT_MIN_STORIES, gatherStories } from "../pipeline/gather";
 import { budget, countWords, writeScript } from "../pipeline/script";
@@ -22,7 +23,7 @@ export async function previewScript(show: Show, s: Settings, svc: { news: NewsSe
     await savePreview(show.id, p);
     return p;
   }
-  const max = budget(s.wordsPerMinute, stories.length, countWords(sh.signOn) + countWords(sh.signOff)).maxStories;
+  const max = budget(paceOf(s.wordsPerMinute, sh), stories.length, countWords(sh.signOn) + countWords(sh.signOff)).maxStories;
   const min = Math.min(sh.minStories ?? DEFAULT_MIN_STORIES, max);
   const chosen = chooseStories(stories, sh.prompt, max, { older, minStories: min });
   const short =
@@ -30,8 +31,8 @@ export async function previewScript(show: Show, s: Settings, svc: { news: NewsSe
       ? `Only ${chosen.length} of the ${min} stories this show needs were found, even with less related stories and stories up to 7 days old. A real run would stop and wait for you to press "Proceed anyway"; this preview used the stories found.`
       : undefined;
   const date = localDateTime(now, s.timeZone).date;
-  const { script, words, parts, dropped } = await writeScript(svc.writer, chosen, prettyDate(date), s.wordsPerMinute, { signOn: sh.signOn, signOff: sh.signOff, prompt: sh.prompt, template: sh.template ?? "", minSentences: sh.minSentences, maxSentences: sh.maxSentences });
-  const minutes = Math.round((words / s.wordsPerMinute) * 10) / 10;
+  const { script, words, parts, dropped } = await writeScript(svc.writer, chosen, prettyDate(date), paceOf(s.wordsPerMinute, sh), { signOn: sh.signOn, signOff: sh.signOff, prompt: sh.prompt, template: sh.template ?? "", minSentences: sh.minSentences, maxSentences: sh.maxSentences, audience: sh.audience, humor: sh.humor, humorNotes: sh.humorNotes, ai: sh.ai?.write });
+  const minutes = Math.round((words / paceOf(s.wordsPerMinute, sh)) * 10) / 10;
   const p: ScriptPreview = {
     ...base,
     stories: chosen.filter((st) => parts.some((x) => x.storyId === st.id)).map((st) => {

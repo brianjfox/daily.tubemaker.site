@@ -1,5 +1,4 @@
-// A small RSS and Atom reader. It replaces rss-parser, whose browser build of Node's events module
-// broke the Cloudflare worker at startup; this one uses nothing but strings, so it runs anywhere.
+// A small RSS and Atom reader. It uses nothing but strings, so it needs no package and runs anywhere.
 
 export type ParsedItem = { title: string; link: string; summary: string; date: string };
 

@@ -272,7 +272,7 @@ describe("stock video: in an episode", () => {
 
   test("the show's page saves the share, and Settings saves and tests the two keys", async () => {
     const { call } = await fresh();
-    const page = (await call("GET", "/shows/ai-daily")).text;
+    const page = (await call("GET", "/shows/ai-daily/settings")).text;
     expect(page).toContain('data-testid="footage-percent"');
     expect(page).toMatch(/name="footagePercent"[^>]*value="60"/);
     expect((await call("PUT", "/api/shows/ai-daily", { footagePercent: 40 })).json.show.footagePercent).toBe(40);

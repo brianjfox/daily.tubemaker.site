@@ -1,5 +1,5 @@
 // Turns scene SVGs into PNG pictures with a small renderer written in plain JavaScript (src/video/raster),
-// so the Cloudflare worker is one JavaScript module: no WebAssembly, no browser service, no video
+// so the app needs nothing installed for it: no WebAssembly, no browser service, no video
 // software. The one bundled font is the only font used.
 import { Buffer } from "node:buffer";
 import { FONT_BASE64 } from "./assets/font";

@@ -13,8 +13,9 @@ import type { PresetName } from "../video/presets";
 import { ActionError } from "../errors";
 import { DEFAULT_SHOW_ID, type Show, type ShowSnapshot } from "../show-types";
 import { activeShows, defaultShow, getShow, snapshotOf } from "../shows/store";
+import { paceOf, sayAs } from "../heygen/voice";
 import { chooseStories, DEFAULT_MIN_STORIES, gatherStories } from "./gather";
-import { composeNext, joinFinal, planComposite, requestClips, waitClips } from "./composite";
+import { composeNext, deliveryOf, joinFinal, planComposite, requestClips, waitClips } from "./composite";
 import { modeFor } from "../heygen/presenter";
 import { isLive } from "../golive";
 import { findFootage, footageCredits, footageFor, stillOverlay } from "./footage";
@@ -29,15 +30,13 @@ export const composeAvailable = { ok: true, why: "" };
  * stops when it is finished, waits for the owner, or waits for HeyGen to finish the video. Each turn
  * checks HeyGen once, so no turn waits minutes for a render.
  *
- * On Bun the app drives a run itself in the background: a turn, a short pause, the next turn.
- * On Cloudflare nothing may run between requests, so the app only records what to do and the
- * tick (an outside pinger every minute, or the dashboard being open) gives each unfinished run its next turn.
+ * The app drives a run itself in the background: a turn, a short pause, the next turn.
  */
 
 const running = new Map<string, Promise<void>>();
 let background = true;
 
-/** Off on Cloudflare: runs then move on only through advanceActive(), from each tick (see worker.ts). */
+/** Switched off by tests that step a run by hand: runs then move on only through advanceActive(). */
 export function driveInBackground(on: boolean) {
   background = on;
 }
@@ -50,9 +49,9 @@ export async function waitIdle() {
 /** Longer than any one turn can last (a tick lasts at most a few minutes), so two never overlap. */
 const LEASE_MS = 16 * 60_000;
 /**
- * A picture turn draws one picture, which takes a second or so. Its lease is short, so when the host
- * cuts the turn off (Cloudflare stops a request that uses more processing time than the plan allows,
- * and nothing in the code runs after that) the next tick can try again a few minutes later.
+ * A picture turn draws one picture, which takes a second or so. Its lease is short, so when the turn
+ * is cut off part-way (the server stopped or restarted, and nothing in the code ran after that) it
+ * can be tried again a few minutes later.
  */
 export const PICTURE_LEASE_MS = 3 * 60_000;
 
@@ -106,7 +105,7 @@ export async function advance(id: string): Promise<Turn> {
   }
 }
 
-/** Ask for a run to move on: at once on Bun; on Cloudflare at the next tick. */
+/** Ask for a run to move on, at once and in the background. */
 export function startRun(id: string): Promise<void> {
   if (!background) return Promise.resolve();
   const existing = running.get(id);
@@ -124,9 +123,8 @@ export function startRun(id: string): Promise<void> {
   return p;
 }
 
-/** Give every unfinished run its next turn, one after another. Each tick on Cloudflare calls this. */
+/** Give every unfinished run its next turn, one after another. */
 export async function advanceActive() {
-  picturesLeft = PICTURES_PER_TICK;
   for (const r of await store.allRuns()) {
     if (!ACTIVE.includes(r.status) || isRunning(r.id)) continue;
     try {
@@ -266,12 +264,6 @@ const STEP_STATUS: Record<Step, Status> = { gather: "gathering", choose: "gather
 /** Composing and joining may take many minutes (NFR-20); the run's own time limit still applies. */
 const COMPOSE_LEASE_MS = 3 * 60 * 60_000;
 
-/**
- * Pictures are made one per turn, and on Cloudflare at most this many per tick over all runs, so no
- * single request does more drawing than one picture's worth.
- */
-export const PICTURES_PER_TICK = 1;
-let picturesLeft = Infinity;
 /** A picture whose drawing was cut off this many times stops the run with a plain message. */
 export const MAX_PICTURE_TRIES = 3;
 
@@ -283,10 +275,6 @@ function pictureName(run: Run, pic: Picture) {
   return `story ${n}'s picture (${cam} camera)`;
 }
 
-export const cpuLimitMessage = (what: string, tries: number) =>
-  `The Worker ran out of processing time making pictures: ${what} was cut off ${tries} times before it was finished. ` +
-  "This happens on the Cloudflare Workers free plan, which allows only 10 milliseconds of processing per request, while each picture needs about half a second; " +
-  "the Cloudflare Workers Paid plan is needed. Upgrade in the Cloudflare dashboard (Workers & Pages, Plans), then press Retry.";
 /** Stock-price requests: at most this many charts per video, and this many requests a day (the free tier allows 25). */
 export const CHARTS_PER_VIDEO = 4;
 export const PRICE_REQUESTS_PER_DAY = 20;
@@ -436,7 +424,7 @@ const STEP_FNS: Record<Step, StepFn> = {
   async choose(run) {
     const s = await store.settings();
     const sh = await snap(run);
-    const max = budget(s.wordsPerMinute, run.stories!.length, countWords(sh.signOn) + countWords(sh.signOff)).maxStories;
+    const max = budget(paceOf(s.wordsPerMinute, sh), run.stories!.length, countWords(sh.signOn) + countWords(sh.signOff)).maxStories;
     const min = Math.min(sh.minStories ?? DEFAULT_MIN_STORIES, max);
     const chosen = chooseStories(run.stories!, sh.prompt, max, { older: run.olderStories, minStories: min });
     if (chosen.length < min && !run.proceedWithFew) {
@@ -477,7 +465,7 @@ const STEP_FNS: Record<Step, StepFn> = {
       return "later";
     }
     const fixed = countWords(sh.signOn) + countWords(sh.signOff);
-    const b = budget(s.wordsPerMinute, run.chosen!.length, fixed);
+    const b = budget(paceOf(s.wordsPerMinute, sh), run.chosen!.length, fixed);
     // Make the script from the blocks kept, leaving out the stories the writer did not write.
     const finish = async (result: Written, attempt?: WriteAttempt) => {
       const kept = run.chosen!.filter((st) => result.parts.some((p) => p.storyId === st.id));
@@ -531,7 +519,7 @@ const STEP_FNS: Record<Step, StepFn> = {
     const started = Date.now();
     let text: string;
     try {
-      text = await services().writer.write({ prompt: sh.prompt, template: sh.template ?? "", stories: ask.stories, date: prettyDate(run.date), ...ask.budget, minSentences: sentences.min, maxSentences: sentences.max, signOn: sh.signOn, signOff: sh.signOff, feedback: w.feedback });
+      text = await services().writer.write({ prompt: sh.prompt, template: sh.template ?? "", stories: ask.stories, date: prettyDate(run.date), ...ask.budget, minSentences: sentences.min, maxSentences: sentences.max, audience: sh.audience, humor: sh.humor, humorNotes: sh.humorNotes, ai: sh.ai?.write, signOn: sh.signOn, signOff: sh.signOff, feedback: w.feedback });
     } catch (e) {
       const we = e instanceof WriterError ? e : undefined;
       attempt.outcome = "failed";
@@ -572,7 +560,7 @@ const STEP_FNS: Record<Step, StepFn> = {
     }
     // The last draft still left stories out: drop those when the show's minimum is still met.
     const { parts, missing, reason } = j.short;
-    const max = budget(s.wordsPerMinute, run.stories?.length ?? run.chosen!.length, fixed).maxStories;
+    const max = budget(paceOf(s.wordsPerMinute, sh), run.stories?.length ?? run.chosen!.length, fixed).maxStories;
     const needed = run.proceedWithFew ? 1 : Math.min(sh.minStories ?? DEFAULT_MIN_STORIES, max);
     attempt.message = `${reason} After ${MAX_DRAFTS} tries ${missing.length} ${missing.length === 1 ? "story is" : "stories are"} still missing.`;
     if (parts.length >= needed) return finish(finishDrafts(parts, reason, b, fixed), attempt);
@@ -619,23 +607,18 @@ const STEP_FNS: Record<Step, StepFn> = {
     if (run.mode === "composite" && !run.footageDone && (await findFootage(run, sh)) === "again") return "again";
     const pic = run.pictures.find((p) => !p.imageId);
     if (!pic) return;
-    // On Cloudflare one tick makes one picture over all runs; the rest wait for the next tick.
-    if (!background && picturesLeft <= 0) return "later";
     const what = pictureName(run, pic);
     if (pic.startedAt) {
-      // A try began and never ended, not even with an error: the host cut the request off.
+      // A try began and never ended, not even with an error: the server stopped part-way through.
       const tries = pic.attempts ?? 1;
       log.info(`run ${run.id}: making ${what} was cut off (try ${tries})`);
       if (tries >= MAX_PICTURE_TRIES) {
         pic.startedAt = undefined;
         pic.error = `Cut off ${tries} times before it was finished.`;
-        if (background) throw new PlainError(`Making ${what} was interrupted ${tries} times before it was finished. Press Retry to try again.`, "interrupted");
-        await store.saveState({ cpuLimit: { at: clock.now().toISOString(), runId: run.id } });
-        throw new PlainError(cpuLimitMessage(what, tries), "cpu_limit");
+        throw new PlainError(`Making ${what} was interrupted ${tries} times before it was finished. Press Retry to try again.`, "interrupted");
       }
       pic.error = `Try ${tries} was cut off before it was finished; trying again.`;
     }
-    picturesLeft--;
     pic.attempts = (pic.attempts ?? 0) + 1;
     pic.startedAt = clock.now().toISOString();
     const made = run.pictures.filter((p) => p.imageId).length;
@@ -654,7 +637,6 @@ const STEP_FNS: Record<Step, StepFn> = {
     pic.error = undefined;
     touch(run, `Made ${what}, ${made + 1} of ${run.pictures.length}`);
     await store.saveRun(run);
-    if ((await store.state()).cpuLimit) await store.saveState({ cpuLimit: null });
     // One picture per turn keeps each request short; the next turn makes the next one.
     if (run.pictures.some((p) => !p.imageId)) return "again";
   },
@@ -689,13 +671,15 @@ const STEP_FNS: Record<Step, StepFn> = {
     const asset = (key: string) => run.pictures!.find((p) => p.key === key)!.assetId!;
     const attempt = run.history.filter((h) => h.status === "rendering").length;
     const requestKey = `${run.id}-${attempt}`;
+    const delivery = await deliveryOf(run, sh);
     const videoId = await withRetry("HeyGen", () => services().heygen.create({
+      ...delivery,
       voiceId: sh.voiceId,
       title: run.title!,
       engine: sh.engine,
       requestKey,
       // spokenText again here, so even a run planned before it existed never sends "---" or markdown.
-      scenes: run.scenes!.map((sc) => ({ avatarId: sc.avatarId, script: spokenText(sc.text), backgroundAssetId: asset(sc.picture) })).filter((sc) => sc.script),
+      scenes: run.scenes!.map((sc) => ({ avatarId: sc.avatarId, script: sayAs(spokenText(sc.text), sh.pronunciations), backgroundAssetId: asset(sc.picture) })).filter((sc) => sc.script),
     }));
     run.avatarId = sh.avatarId;
     run.voiceId = sh.voiceId;
@@ -748,16 +732,6 @@ const STEP_FNS: Record<Step, StepFn> = {
   },
   async post(run) {
     if (run.youtube) return;
-    // A show's day the old Cloudflare app already posted is not posted again (FR-63).
-    const sameDay = (await store.runsForDate(run.date)).filter((r) => r.id !== run.id && r.showId === (run.showId ?? DEFAULT_SHOW_ID) && r.youtube);
-    for (const other of sameDay) {
-      const o = await store.getRun(other.id);
-      if (o?.importedAt && run.trigger === "schedule") {
-        run.skippedReason = `Not posted: the old app already posted ${run.showName ?? "this show"}'s episode for this day (${o.youtube!.url}).`;
-        await setStatus(run, "skipped", run.skippedReason);
-        return "stop";
-      }
-    }
     if (run.postingStartedAt && !run.youtube) {
       // The server stopped during an upload: look on the channel for this episode before uploading again (FR-16).
       const found = await findOnChannel(run);
@@ -877,7 +851,7 @@ export async function runNow(confirm: boolean, showId?: string): Promise<Run> {
 /** "Run all enabled shows": one run each; asks first when any of them already posted today. */
 export async function runAllNow(confirm: boolean): Promise<Run[]> {
   const shows = (await activeShows()).filter((s) => s.enabled);
-  if (!shows.length) throw new ActionError("No show is switched on. Switch one on on the Shows page, or pick a show to run.", 400);
+  if (!shows.length) throw new ActionError("No show is switched on. Switch one on in the list of shows on the Dashboard, or pick a show to run.", 400);
   const date = await today();
   const todays = await store.runsForDate(date);
   const posted = shows.filter((s) => todays.some((r) => r.showId === s.id && r.youtube));
@@ -951,7 +925,7 @@ export async function proceedAnyway(id: string): Promise<Run> {
 }
 
 const notLiveQuestion = (run: Run) =>
-  `The schedule is off (not live yet). If the old app is still posting, it may post ${run.showName ?? "this show"}'s episode for the same day too. Post this episode to YouTube anyway?`;
+  `The schedule is off (not live yet), so nothing posts by itself. Post ${run.showName ?? "this show"}'s episode to YouTube anyway?`;
 
 export async function approve(id: string, confirm = true): Promise<Run> {
   const run = await getOr404(id);

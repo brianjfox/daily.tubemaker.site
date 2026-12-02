@@ -1,6 +1,7 @@
 import { PlainError } from "../retry";
 import type { Story, StoryPart } from "../types";
 import type { WriterService } from "../services/types";
+import type { AiChoice } from "../show-types";
 import { DEFAULT_PROMPT } from "../shows/defaultPrompt";
 import { tokens } from "./dedupe";
 import { DEFAULT_MAX_SENTENCES, DEFAULT_MIN_SENTENCES } from "./compose";
@@ -506,6 +507,12 @@ export type Messages = {
   /** The show's sentences per story (3 to 6 when not given). */
   minSentences?: number;
   maxSentences?: number;
+  /** The show's audience and humor (its Audience and Humor tabs). */
+  audience?: string;
+  humor?: "" | "none" | "light" | "moderate" | "strong";
+  humorNotes?: string;
+  /** The AI service and model the show picked for writing. */
+  ai?: AiChoice;
 };
 
 export type Budget = ReturnType<typeof budget>;
@@ -704,7 +711,7 @@ export async function writeScript(
   const sentences = sentenceRange(messages, stories.length, b.minWords);
   for (let draft = 0; draft < MAX_DRAFTS; draft++) {
     const ask = nextAsk(stories, b, state.got);
-    const text = await writer.write({ prompt, template: messages.template ?? "", stories: ask.stories, date, ...ask.budget, minSentences: sentences.min, maxSentences: sentences.max, signOn: messages.signOn, signOff: messages.signOff, feedback: state.feedback });
+    const text = await writer.write({ prompt, template: messages.template ?? "", stories: ask.stories, date, ...ask.budget, minSentences: sentences.min, maxSentences: sentences.max, audience: messages.audience, humor: messages.humor, humorNotes: messages.humorNotes, ai: messages.ai, signOn: messages.signOn, signOff: messages.signOff, feedback: state.feedback });
     const j = takeDraft(text, stories, b, fixed, state, draft, { signOn: messages.signOn, signOff: messages.signOff, sentences });
     discarded.push(...j.discarded);
     if ("done" in j) return { ...j.done, ...(discarded.length ? { discarded } : {}) };

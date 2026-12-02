@@ -242,7 +242,7 @@ find "$BASE/releases" -mindepth 1 -maxdepth 1 -type d | sort -r | tail -n +4 | x
 echo
 echo "Done. Daily AI News is running from $REL"
 echo "  Open:      http://$HOST/"
-echo "  HTTPS:     Server page > Domain and HTTPS (Get test certificate, then Switch to production)"
+echo "  HTTPS:     Settings > Server tab > Domain and HTTPS (Get test certificate, then Switch to production)"
 echo "  Data:      $DATA"
 echo "  Settings:  $ENV_FILE (then: systemctl restart dailynews)"
 echo "  Logs:      journalctl -u dailynews -f"

@@ -8,12 +8,13 @@ import * as pipeline from "./pipeline/run";
 import { ActionError, composeAvailable } from "./pipeline/run";
 import { PlainError } from "./retry";
 import { nextRunAt, nextRuns } from "./scheduler";
-import type { Show } from "./show-types";
-import { allShows, applyLegacyFields, defaultShow } from "./shows/store";
-import { showRoutes } from "./web/show-routes";
+import { DEFAULT_SHOW_ID, SHOW_LIMIT, type Show } from "./show-types";
+import { allShows, applyLegacyFields, defaultShow, getShow } from "./shows/store";
+import { showRoutes, showRows } from "./web/show-routes";
+import { DashboardPage } from "./web/dashboard";
 import { services } from "./services";
 import { SECRET_NAMES, store, type SecretName } from "./store";
-import { SettingsSchema, type Run, type RunSummary, type Settings } from "./types";
+import { ACTIVE, byNewest, SettingsSchema, type Run, type RunSummary, type Settings } from "./types";
 import { ConfirmApprovePage, ConfirmDeletePage, ConfirmRunPage, EpisodePage, EpisodesPage, LoginPage, SettingsPage, SetupPage } from "./web/pages";
 import { videoRoutes } from "./web/video-routes";
 import { serverRoutes } from "./web/server-routes";
@@ -23,7 +24,7 @@ const TIME_ZONES: string[] = (Intl as any).supportedValuesOf?.("timeZone") ?? ["
 if (!TIME_ZONES.includes("UTC")) TIME_ZONES.unshift("UTC");
 
 /**
- * The shows the episode list can be filtered by: every show with episodes or still present, a
+ * The shows the All episodes list can be filtered by: every show with episodes or still present, a
  * deleted or renamed show under the name its episodes carry (FR-43).
  */
 export function showFilterList(runs: RunSummary[], shows: Show[]) {
@@ -68,6 +69,8 @@ const SECRET_LABELS: Record<SecretName, string> = {
   pexelsKey: "Pexels key",
   pixabayKey: "Pixabay key",
   smtpPassword: "email server password",
+  openaiKey: "OpenAI key",
+  veniceKey: "Venice key",
 };
 /** Why a filled-in field was not saved: browsers fill the dashboard password into password fields. */
 const ignoredNote = (names: SecretName[]) =>
@@ -157,6 +160,9 @@ export async function testService(name: string): Promise<{ ok: boolean; message:
         return { ok: true, message: await svc.youtube.test() };
       case "writer":
         return { ok: true, message: await svc.writer.test() };
+      case "openai":
+      case "venice":
+        return { ok: true, message: await svc.writer.test(name) };
       case "email":
         return { ok: true, message: await svc.mail.test((await store.settings()).alertEmail) };
       case "prices":
@@ -168,7 +174,7 @@ export async function testService(name: string): Promise<{ ok: boolean; message:
         const sources = (await defaultShow()).sources.filter((s) => s.enabled);
         const results = await Promise.all(
           sources.map((s) =>
-            svc.news.fetchSource(s).then(
+            svc.news.fetchSource(s, { fresh: true }).then(
               (items) => ({ name: s.name, ok: true, n: items.length }),
               () => ({ name: s.name, ok: false, n: 0 }),
             ),
@@ -335,7 +341,7 @@ export function createApp() {
   app.post("/api/episodes/:id/:action{retry|start-over|approve|reject|proceed|post}", async (c) => {
     const action = c.req.param("action");
     if (action === "approve" || action === "post") {
-      // While the schedule is off, Approve and Post ask first (the old app may post the same show that day).
+      // While the schedule is off, Approve and Post ask first.
       const body = (await c.req.json().catch(() => ({}))) as { confirm?: boolean };
       return c.json({ episode: await pipeline[action](c.req.param("id"), body.confirm === true) });
     }
@@ -412,11 +418,8 @@ export function createApp() {
   // ---------- pages ----------
   app.get("/", async (c) => {
     const all = await store.allRuns();
-    const filterShow = c.req.query("show") || undefined;
-    const runs = filterShow ? all.filter((r) => r.showId === filterShow) : all;
     const m = await monthStats();
-    const shows = await allShows();
-    const next = await nextRuns();
+    const rows = await showRows();
     const month = (await pipeline.today()).slice(0, 7);
     const byShow = new Map<string, { name: string; count: number; cost: number }>();
     for (const r of await store.spendRuns()) {
@@ -426,13 +429,25 @@ export function createApp() {
       e.cost += r.video?.estimatedCost ?? 0;
       byShow.set(r.showId, e);
     }
+    // The newest episode on YouTube of each show that still exists (the runs come newest first).
+    const latest: RunSummary[] = [];
+    for (const { show } of rows) {
+      const r = all.find((x) => x.showId === show.id && x.youtube);
+      if (r) latest.push(r);
+    }
+    latest.sort(byNewest);
+    // List or tiles: the choice is kept, so the Dashboard opens the same way next time.
+    const state = await store.state();
+    const asked = c.req.query("view");
+    const view = asked === "tiles" || asked === "list" ? asked : (state.showView ?? "list");
+    if (view !== (state.showView ?? "list")) await store.saveState({ showView: view });
     return c.html(
-      <EpisodesPage
-        runs={runs}
-        shows={shows.filter((s) => !s.deletedAt).map((s) => ({ id: s.id, name: s.name, enabled: s.enabled, nextRun: next[s.id] ?? "off" }))}
-        lastShow={(await store.state()).lastRunShow}
-        filter={showFilterList(all, shows)}
-        filterShow={filterShow}
+      <DashboardPage
+        latest={latest}
+        rows={rows}
+        view={view}
+        limit={SHOW_LIMIT}
+        lastShow={state.lastRunShow}
         costByShow={[...byShow.values()]}
         settings={await store.settings()}
         nextRun={await nextRunAt()}
@@ -441,6 +456,23 @@ export function createApp() {
         composeProblem={composeAvailable.ok ? undefined : composeAvailable.why}
         monthCount={m.count}
         monthCost={m.cost}
+        active={all.some((r) => ACTIVE.includes(r.status))}
+        episodes={all.length}
+        msg={c.req.query("msg")}
+        kind={c.req.query("kind")}
+      />,
+    );
+  });
+  // Every show's episodes in one list, those of deleted shows too (FR-43).
+  app.get("/episodes", async (c) => {
+    const all = await store.allRuns();
+    const filterShow = c.req.query("show") || undefined;
+    return c.html(
+      <EpisodesPage
+        runs={filterShow ? all.filter((r) => r.showId === filterShow) : all}
+        filter={showFilterList(all, await allShows())}
+        filterShow={filterShow}
+        settings={await store.settings()}
         msg={c.req.query("msg")}
         kind={c.req.query("kind")}
       />,
@@ -449,6 +481,9 @@ export function createApp() {
   app.post("/run-now", async (c) => {
     const body = await c.req.parseBody();
     const showId = body.showId ? String(body.showId) : undefined;
+    // Pressed on a show's own Episodes tab: messages go back there.
+    const from = body.from && (await getShow(String(body.from))) ? String(body.from) : undefined;
+    const home = from ? `/shows/${from}` : "/";
     try {
       if (showId === "all") {
         const runs = await pipeline.runAllNow(body.confirm === "1");
@@ -458,16 +493,17 @@ export function createApp() {
       await store.saveState({ lastRunShow: run.showId });
       return c.redirect(`/episodes/${run.id}`, 303);
     } catch (e) {
-      if (e instanceof ActionError && e.needsConfirm) return c.html(<ConfirmRunPage message={e.message} showId={showId} />);
-      if (e instanceof ActionError) return back(c, "/", e.message, "err");
+      if (e instanceof ActionError && e.needsConfirm) return c.html(<ConfirmRunPage message={e.message} showId={showId} from={from} />);
+      if (e instanceof ActionError) return back(c, home, e.message, "err");
       throw e;
     }
   });
   app.get("/episodes/:id", async (c) => {
     const run = await store.getRun(c.req.param("id"));
     if (!run) return c.notFound();
+    const show = await getShow(run.showId ?? DEFAULT_SHOW_ID);
     return c.html(
-      <EpisodePage run={run} settings={await store.settings()} reconnect={await reconnectNeeded()} msg={c.req.query("msg")} kind={c.req.query("kind")} />,
+      <EpisodePage run={run} settings={await store.settings()} reconnect={await reconnectNeeded()} showId={show?.id} msg={c.req.query("msg")} kind={c.req.query("kind")} />,
     );
   });
   // The confirmation page for deleting an episode (the Delete button and the right-click menu open it).
@@ -482,10 +518,13 @@ export function createApp() {
     const body = await c.req.parseBody();
     if (body.confirm !== "1") return c.redirect(`/episodes/${encodeURIComponent(id)}/delete`, 303);
     try {
+      // Back to the show the episode belonged to, or to the full list when that show is gone.
+      const was = await store.getRun(id);
+      const show = was ? await getShow(was.showId ?? DEFAULT_SHOW_ID) : undefined;
       const done = await pipeline.deleteEpisode(id, true);
-      return back(c, "/", done.wasOnYouTube ? "Episode deleted from the app. Its YouTube video was not touched." : "Episode deleted.");
+      return back(c, show ? `/shows/${show.id}` : "/episodes", done.wasOnYouTube ? "Episode deleted from the app. Its YouTube video was not touched." : "Episode deleted.");
     } catch (e) {
-      if (e instanceof ActionError) return back(c, e.status === 404 ? "/" : `/episodes/${encodeURIComponent(id)}`, e.message, "err");
+      if (e instanceof ActionError) return back(c, e.status === 404 ? "/episodes" : `/episodes/${encodeURIComponent(id)}`, e.message, "err");
       throw e;
     }
   });
@@ -546,7 +585,6 @@ export function createApp() {
         secretEndings={info.endings}
         secretsProblem={info.problem}
         smtpFromHost={Boolean(config.smtpUrl)}
-        cpuLimit={(await store.state()).cpuLimit ?? undefined}
         avatars={avatars}
         voices={voices}
         choicesError={choicesError}
@@ -591,7 +629,7 @@ export function createApp() {
       });
       // A field left blank keeps the saved key.
       const patch: Partial<Record<SecretName, string>> = {};
-      for (const n of ["heygenKey", "anthropicKey", "newsApiKey", "googleClientId", "googleClientSecret", "priceApiKey", "pexelsKey", "pixabayKey", "smtpPassword"] as const) if (str(n)) patch[n] = str(n);
+      for (const n of ["heygenKey", "anthropicKey", "newsApiKey", "googleClientId", "googleClientSecret", "priceApiKey", "pexelsKey", "pixabayKey", "smtpPassword", "openaiKey", "veniceKey"] as const) if (str(n)) patch[n] = str(n);
       const { ignored } = await store.saveSecrets(patch);
       return back(c, "/settings", `Settings saved. They apply from the next run.${ignoredNote(ignored)}`);
     } catch (e) {

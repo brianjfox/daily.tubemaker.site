@@ -7,7 +7,7 @@ import { byNewest, SettingsSchema, summarize, type Run, type RunSummary, type Se
 
 let storage: Storage | undefined;
 
-/** Each entry chooses where data lives before the app answers: files on Bun, D1 on Cloudflare. */
+/** The entry chooses where data lives before the app answers (the server: SQLite and the disk). */
 export function useStorage(chosen: Storage) {
   storage = chosen;
 }
@@ -23,10 +23,10 @@ type State = {
   oauthState?: string;
   /** Stock-price requests made per day, so the free limit is never passed. */
   priceUse?: { date: string; count: number };
-  /** Set when making a picture was cut off by the host's processing-time limit (the Workers free plan); cleared once a picture is made. */
-  cpuLimit?: { at: string; runId: string } | null;
   /** The show last picked for Run now, offered first next time (FR-42). */
   lastRunShow?: string;
+  /** How the Dashboard lists the shows, as last chosen: one per line, or tiles. */
+  showView?: "list" | "tiles";
   /** The go-live switch (src/golive.ts): off until the owner turns it on. */
   scheduleLive?: boolean;
   liveChangedAt?: string;
@@ -283,6 +283,8 @@ export const SECRET_NAMES = [
   "pexelsKey",
   "pixabayKey",
   "smtpPassword",
+  "openaiKey",
+  "veniceKey",
 ] as const;
 export type SecretName = (typeof SECRET_NAMES)[number];
 

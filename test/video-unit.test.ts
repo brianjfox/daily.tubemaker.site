@@ -9,8 +9,8 @@ import { imageInfo, svgToPng } from "../src/video/render";
 import { decodePng } from "../src/video/raster/png";
 import { planScenes } from "../src/video/scenes";
 import { budget, countWords, parseParts, splitLeadIn } from "../src/pipeline/script";
-import { d1Storage, IMAGE_PIECE } from "../src/storage/d1";
-import { sqliteD1 } from "./d1-sqlite";
+import { sqlStorage, IMAGE_PIECE } from "../src/storage/sql";
+import { memoryDb } from "./sqlite-db";
 import type { Story } from "../src/types";
 
 describe("camera changes (AC-23)", () => {
@@ -138,8 +138,8 @@ describe("pictures", () => {
     near(at(30, 300), [32, 64, 96, 255]);
   });
 
-  test("images are saved in D1 in pieces and read back byte for byte", async () => {
-    const db = d1Storage(sqliteD1());
+  test("images are saved in the database in pieces and read back byte for byte", async () => {
+    const db = sqlStorage(memoryDb());
     const bytes = new Uint8Array(IMAGE_PIECE * 2 + 12345).map((_, i) => (i * 31 + 7) % 256);
     await db.putImage({ id: "img-1", kind: "scene", mime: "image/png", bytes, createdAt: "2026-01-01T00:00:00Z" });
     const back = await db.getImage("img-1");

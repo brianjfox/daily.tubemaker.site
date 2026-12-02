@@ -3,6 +3,8 @@ import { composePrompt } from "../pipeline/compose";
 import { config, writeTimeoutMs } from "../config";
 import { checkResponse, PlainError, TransientError, withRetry, WriterError } from "../retry";
 import { store } from "../store";
+import type { AiChoice, AiProvider } from "../show-types";
+import { PROVIDERS, resolveChoice } from "./ai-providers";
 import type { Source } from "../types";
 import { mailer } from "./mailer";
 import { realPrices } from "./prices";
@@ -25,21 +27,40 @@ async function get(service: string, url: string, init: RequestInit = {}) {
 
 const strip = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
+/**
+ * What each feed gave the last time it was read, by feed address. A feed read successfully is not
+ * read again for NEWS_CACHE_MINUTES (30 unless set; 0 turns this off), so several shows with the
+ * same sources, a preview followed by a run, and a retry all share one read. A read that fails is
+ * never kept: the next ask tries the feed again. Kept in memory only, so a restart starts empty.
+ */
+const feedCache = new Map<string, { at: number; items: Omit<FeedItem, "outlet">[] }>();
+export const newsCacheMs = () => {
+  const m = Number(process.env.NEWS_CACHE_MINUTES ?? 30);
+  return Number.isFinite(m) && m > 0 ? m * 60_000 : 0;
+};
+/** Forget every kept feed (tests; nothing else needs it). */
+export const clearNewsCache = () => feedCache.clear();
+
 export const realNews: NewsService = {
-  async fetchSource(source: Source) {
+  async fetchSource(source: Source, opts: { fresh?: boolean } = {}) {
+    const ttl = newsCacheMs();
+    const kept = feedCache.get(source.url);
+    // The outlet's name is the show's own name for the feed, so it is put on each time.
+    if (kept && !opts.fresh && ttl && Date.now() - kept.at < ttl) return kept.items.map((i) => ({ outlet: source.name, ...i }));
     const res = await withRetry(source.name, () => get(source.name, source.url, { headers: { "user-agent": UA } }), 3);
-    return parseFeed(await res.text())
+    const items = parseFeed(await res.text())
       .filter((i) => i.title && i.link)
       .map((i) => {
         const when = new Date(i.date || 0);
         return {
-          outlet: source.name,
           title: strip(i.title),
           summary: strip(i.summary).slice(0, 600),
           url: i.link,
           publishedAt: (Number.isNaN(when.getTime()) ? new Date(0) : when).toISOString(),
         };
       });
+    if (ttl) feedCache.set(source.url, { at: Date.now(), items });
+    return items.map((i) => ({ outlet: source.name, ...i }));
   },
   async fetchKeyed(sources: Source[], since: Date, terms: string[] = []) {
     // The show's search terms make the query; a show without terms asks the news service nothing.
@@ -66,41 +87,88 @@ export const realNews: NewsService = {
   },
 };
 
-/** The writing model; ANTHROPIC_MODEL overrides it. */
-export const WRITER_MODEL = () => process.env.ANTHROPIC_MODEL || "claude-sonnet-4-5";
+/** The writing model when a show picks none: Anthropic's default; ANTHROPIC_MODEL overrides it. */
+export const WRITER_MODEL = () => PROVIDERS.anthropic.defaultModel();
 
 /** Room for the longest allowed script (about 1.6 tokens a word with headlines and separators), and no more. */
 export const scriptMaxTokens = (maxWords: number, stories: number) => Math.min(4096, Math.ceil(maxWords * 1.6 + stories * 40 + 300));
 
-const apiMessage = (body: any) => String(body?.error?.message || body?.message || "").slice(0, 300);
+const apiMessage = (body: any) => String((typeof body?.error === "string" ? body.error : body?.error?.message) || body?.message || "").slice(0, 300);
+
+/** Claude models that only think when asked to; every other model may think before it answers, which uses up answer room. */
+const NO_THINKING_BY_DEFAULT = /^claude-(3|sonnet-4-[0-6]|opus-4-[0-8]|haiku-4-5|sonnet-4($|-\d{8})|opus-4($|-\d{8}))/;
+/** Extra room for a model's own thinking, so the answer is not cut short by it. */
+const THINKING_ROOM = 12_000;
+
+/** One picture or piece of text in a request, in the shape Anthropic takes; turned into each other service's own shape. */
+type Part = { type: "text"; text: string } | { type: "image"; source: { type: "url"; url: string } };
+
+/** The web request for one answer from the chosen service: where, with which headers, and the body. */
+function requestFor(provider: AiProvider, base: string, key: string, model: string, prompt: string | unknown[], maxTokens: number): { url: string; headers: Record<string, string>; body: unknown } {
+  if (provider === "anthropic")
+    return {
+      url: `${base}/messages`,
+      headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: { model, max_tokens: NO_THINKING_BY_DEFAULT.test(model) ? maxTokens : maxTokens + THINKING_ROOM, messages: [{ role: "user", content: prompt }] },
+    };
+  // OpenAI and Venice take the same chat request; pictures go as image_url parts.
+  const content =
+    typeof prompt === "string"
+      ? prompt
+      : (prompt as Part[]).map((p) => (p.type === "image" ? { type: "image_url", image_url: { url: p.source.url } } : { type: "text", text: p.text }));
+  return {
+    url: `${base}/chat/completions`,
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+    body: {
+      model,
+      messages: [{ role: "user", content }],
+      // Reasoning models count their thinking against this limit, so they get room for it.
+      max_completion_tokens: maxTokens + THINKING_ROOM,
+      // Venice: no system prompt of its own, and a reasoning model's thinking kept out of the answer.
+      ...(provider === "venice" ? { venice_parameters: { include_venice_system_prompt: false, strip_thinking_response: true } } : {}),
+    },
+  };
+}
+
+/** The answer's text and why the service stopped, from either answer shape. */
+function answerOf(provider: AiProvider, body: any): { text: string; refused: boolean; cutShort: boolean } {
+  if (provider === "anthropic") {
+    const text = Array.isArray(body?.content) ? body.content.map((c: any) => (c?.type === "text" && typeof c.text === "string" ? c.text : "")).join("").trim() : "";
+    return { text, refused: body?.stop_reason === "refusal", cutShort: body?.stop_reason === "max_tokens" };
+  }
+  const choice = body?.choices?.[0];
+  const content = choice?.message?.content;
+  const text = (typeof content === "string" ? content : Array.isArray(content) ? content.map((c: any) => (typeof c?.text === "string" ? c.text : "")).join("") : "").trim();
+  return { text, refused: Boolean(choice?.message?.refusal) || choice?.finish_reason === "content_filter", cutShort: choice?.finish_reason === "length" };
+}
 
 /**
- * One request to the AI writing service, given up after writeTimeoutMs (reading the answer included).
- * Every failure is a WriterError with its status, a plain message and the time it took; nothing here
- * waits or tries again, so the caller decides (a run tries again on a later turn, see run.ts).
+ * One request to the AI service a show chose for the job (Anthropic and its default model when none
+ * is given), given up after writeTimeoutMs (reading the answer included). Every failure is a
+ * WriterError with its status, a plain message and the time it took; nothing here waits or tries
+ * again, so the caller decides (a run tries again on a later turn, see run.ts).
  */
-export async function askWriterOnce(prompt: string | unknown[], maxTokens: number, limit = writeTimeoutMs()): Promise<string> {
-  const key = await store.secret("anthropicKey");
-  if (!key) throw new PlainError("No key for the AI writing service. Add it in Settings.", "auth");
+export async function askWriterOnce(prompt: string | unknown[], maxTokens: number, limit = writeTimeoutMs(), ai?: AiChoice): Promise<string> {
+  const { provider, model, info } = resolveChoice(ai);
+  // The app's first writing service keeps its plain name in messages; the others are named.
+  const name = provider === "anthropic" ? "The AI writing service" : `The AI writing service (${info.label})`;
+  const key = await store.secret(info.secret);
+  if (!key) throw new PlainError(provider === "anthropic" ? "No key for the AI writing service. Add it in Settings." : `No key is saved for ${info.label}, the AI service this show uses here. Add it in Settings, or choose another service on the show's Settings tab.`, "auth");
   const started = Date.now();
   const secs = () => Math.round((Date.now() - started) / 100) / 10;
   const fail = (message: string, retryable: boolean, status?: number, retryAfterMs?: number) =>
     new WriterError(message, retryable, status, Date.now() - started, retryAfterMs);
+  const req = requestFor(provider, info.baseUrl(), key, model, prompt, maxTokens);
   let res: Response;
   let raw: string;
   try {
-    res = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model: WRITER_MODEL(), max_tokens: maxTokens, messages: [{ role: "user", content: prompt }] }),
-      signal: timeout(limit),
-    });
+    res = await fetch(req.url, { method: "POST", headers: req.headers, body: JSON.stringify(req.body), signal: timeout(limit) });
     raw = await res.text();
   } catch (e) {
-    const name = (e as Error)?.name;
-    if (name === "TimeoutError" || name === "AbortError" || Date.now() - started >= limit)
-      throw fail(`The AI writing service did not answer within ${Math.round(limit / 1000)} seconds, so the request was given up.`, true);
-    throw fail(`The AI writing service could not be reached (${(e as Error)?.message || "no connection"}).`, true);
+    const errName = (e as Error)?.name;
+    if (errName === "TimeoutError" || errName === "AbortError" || Date.now() - started >= limit)
+      throw fail(`${name} did not answer within ${Math.round(limit / 1000)} seconds, so the request was given up.`, true);
+    throw fail(`${name} could not be reached (${(e as Error)?.message || "no connection"}).`, true);
   }
   let body: any;
   try {
@@ -111,17 +179,26 @@ export async function askWriterOnce(prompt: string | unknown[], maxTokens: numbe
     const ra = Number(res.headers.get("retry-after"));
     const retryAfter = ra > 0 ? ra * 1000 : undefined;
     const tail = detail ? `: ${detail}` : "";
-    if (res.status === 429) throw fail(`The AI writing service is limiting requests (429)${tail}.`, true, 429, retryAfter);
-    if (res.status === 529) throw fail(`The AI writing service is overloaded (529)${tail}.`, true, 529, retryAfter);
-    if (res.status >= 500) throw fail(`The AI writing service had a problem (${res.status})${tail}.`, true, res.status, retryAfter);
+    if (res.status === 429) throw fail(`${name} is limiting requests (429)${tail}.`, true, 429, retryAfter);
+    if (res.status === 529) throw fail(`${name} is overloaded (529)${tail}.`, true, 529, retryAfter);
+    if (res.status >= 500) throw fail(`${name} had a problem (${res.status})${tail}.`, true, res.status, retryAfter);
     if (res.status === 401 || res.status === 403)
-      throw fail(`The AI writing service refused the key (${res.status})${tail}. Check the key and the account's credit in Settings.`, false, res.status);
-    if (res.status === 404) throw fail(`The AI writing service does not know the model "${WRITER_MODEL()}" (404)${tail}.`, false, 404);
-    throw fail(`The AI writing service rejected the request (${res.status})${tail}.`, false, res.status);
+      throw fail(`${name} refused the key (${res.status})${tail}. Check the key and the account's credit in Settings.`, false, res.status);
+    if (res.status === 402) throw fail(`${name} says the account has no credit left (402)${tail}.`, false, 402);
+    if (res.status === 404) throw fail(`${name} does not know the model "${model}" (404)${tail}.`, false, 404);
+    throw fail(`${name} rejected the request (${res.status})${tail}.`, false, res.status);
   }
-  const text = Array.isArray(body?.content) ? body.content.map((c: any) => (typeof c?.text === "string" ? c.text : "")).join("").trim() : "";
-  if (!text) throw fail(`The AI writing service answered after ${secs()} seconds with something that was not a script (${body ? "no text in it" : "not readable"}).`, true, res.status);
-  return text;
+  const answer = answerOf(provider, body);
+  if (answer.refused) throw fail(`${name} declined to answer this request (model "${model}"). Try another model or service on the show's Settings tab.`, false, res.status);
+  if (!answer.text)
+    throw fail(
+      answer.cutShort
+        ? `${name} ran out of room before it wrote anything (model "${model}" used its whole answer on thinking). It is tried again; if it keeps happening, choose another model.`
+        : `${name} answered after ${secs()} seconds with something that was not a script (${body ? "no text in it" : "not readable"}).`,
+      true,
+      res.status,
+    );
+  return answer.text;
 }
 
 const between = (s: string) => s.replace(/<<<|>>>/g, "").replace(/\s+/g, " ").trim();
@@ -171,12 +248,12 @@ export function parseFootagePick(text: string, count: number): number | undefine
 }
 
 /** For short requests from the dashboard (source suggestions): a few quick tries. */
-async function askWriter(prompt: string, maxTokens: number) {
+async function askWriter(prompt: string, maxTokens: number, ai?: AiChoice) {
   return withRetry(
     "AI writing service",
     async () => {
       try {
-        return await askWriterOnce(prompt, maxTokens);
+        return await askWriterOnce(prompt, maxTokens, undefined, ai);
       } catch (e) {
         if (e instanceof WriterError) throw e.retryable ? new TransientError(e.message, e.retryAfterMs && Math.min(e.retryAfterMs, 10_000)) : new PlainError(e.message);
         throw e;
@@ -188,9 +265,9 @@ async function askWriter(prompt: string, maxTokens: number) {
 
 export const realWriter: WriterService = {
   async write(req) {
-    return askWriterOnce(composePrompt(req), scriptMaxTokens(req.maxWords, req.stories.length));
+    return askWriterOnce(composePrompt(req), scriptMaxTokens(req.maxWords, req.stories.length), undefined, req.ai);
   },
-  async suggestSources(subject) {
+  async suggestSources(subject, ai) {
     const text = await askWriter(
       `Suggest news sources for a daily news video show. The show's subject prompt is between the markers.
 <<<SUBJECT
@@ -199,6 +276,7 @@ SUBJECT>>>
 List up to 10 RSS or Atom feed addresses of well-known, reputable news outlets or official sources that publish often about this subject, and up to 5 short search terms for a news search service.
 Answer with JSON only, in this shape: {"feeds":[{"name":"Outlet name","url":"https://..."}],"terms":["term"]}`,
       1200,
+      ai,
     );
     const json = /\{[\s\S]*\}/.exec(text)?.[0];
     try {
@@ -211,8 +289,8 @@ Answer with JSON only, in this shape: {"feeds":[{"name":"Outlet name","url":"htt
       throw new PlainError("The AI writing service did not answer with a list of sources. Try again.");
     }
   },
-  async footageTerms(stories) {
-    const text = await askWriterOnce(footageTermsPrompt(stories), 60 * stories.length + 200, 45_000);
+  async footageTerms(stories, ai) {
+    const text = await askWriterOnce(footageTermsPrompt(stories), 60 * stories.length + 200, 45_000, ai);
     return parseFootageTerms(text, stories.length);
   },
   async pickFootage(req) {
@@ -220,15 +298,21 @@ Answer with JSON only, in this shape: {"feeds":[{"name":"Outlet name","url":"htt
     const content: unknown[] = [];
     req.previews.forEach((url, i) => content.push({ type: "text", text: `Picture ${i + 1}:` }, { type: "image", source: { type: "url", url } }));
     content.push({ type: "text", text: pickFootagePrompt(req) });
-    return parseFootagePick(await askWriterOnce(content, 200, 45_000), req.previews.length);
+    return parseFootagePick(await askWriterOnce(content, 200, 45_000, req.ai), req.previews.length);
   },
-  async test() {
-    const key = await store.secret("anthropicKey");
-    if (!key) throw new PlainError("No key saved for the AI writing service.");
-    await withRetry("AI writing service", () =>
-      get("AI writing service", "https://api.anthropic.com/v1/models", { headers: { "x-api-key": key, "anthropic-version": "2023-06-01" } }),
-    );
-    return "The AI writing service accepted the key.";
+  async test(provider = "anthropic") {
+    const info = PROVIDERS[provider];
+    const key = await store.secret(info.secret);
+    if (provider === "anthropic") {
+      if (!key) throw new PlainError("No key saved for the AI writing service.");
+      await withRetry("AI writing service", () => get("AI writing service", `${info.baseUrl()}/models`, { headers: { "x-api-key": key, "anthropic-version": "2023-06-01" } }));
+      return "The AI writing service accepted the key.";
+    }
+    if (!key) throw new PlainError(`No key saved for ${info.label}.`);
+    // Venice lists its models to anyone, so its key is proved by a request only a key can make.
+    const path = provider === "venice" ? "/api_keys/rate_limits" : "/models";
+    await withRetry(info.label, () => get(info.label, `${info.baseUrl()}${path}`, { headers: { authorization: `Bearer ${key}` } }));
+    return `${info.label} accepted the key.`;
   },
 };
 
@@ -356,11 +440,13 @@ export function studioRequest(req: HeygenRequest) {
         avatar_id: s.avatarId,
         script: s.script,
         ...(req.voiceId ? { voice_id: req.voiceId } : {}),
+        ...(req.voiceSettings ? { voice_settings: req.voiceSettings } : {}),
         engine: { type: req.engine },
         background: { type: "image", source: { type: "asset_id", asset_id: s.backgroundAssetId } },
         remove_background: true,
       },
     })),
+    ...(req.brandGlossaryId ? { brand_glossary_id: req.brandGlossaryId } : {}),
   };
 }
 
@@ -375,6 +461,8 @@ export function clipRequest(req: ClipRequest) {
     avatar_id: req.avatarId,
     script: req.script,
     ...(req.voiceId ? { voice_id: req.voiceId } : {}),
+    ...(req.voiceSettings ? { voice_settings: req.voiceSettings } : {}),
+    ...(req.brandGlossaryId ? { brand_glossary_id: req.brandGlossaryId } : {}),
     engine: { type: req.engine },
     aspect_ratio: "16:9",
     resolution: "1080p",
@@ -433,6 +521,11 @@ export const realHeygen: HeygenService = {
       }
     }
     return out;
+  },
+  async glossaryId() {
+    const res = await withRetry("HeyGen", () => heygen("/v3/brand-glossaries?limit=1"));
+    const first = list(await res.json())[0];
+    return typeof first?.brand_glossary_id === "string" && first.brand_glossary_id ? first.brand_glossary_id : undefined;
   },
   async create(req) {
     const res = await withRetry("HeyGen", () =>
@@ -536,12 +629,12 @@ async function googleAccessToken() {
   return ((await res.json()) as any).access_token as string;
 }
 
-/** Google takes resumable uploads in pieces of a multiple of 256 KiB; 8 MiB keeps memory low on Cloudflare. */
+/** Google takes resumable uploads in pieces of a multiple of 256 KiB; 8 MiB keeps memory low. */
 export const UPLOAD_CHUNK = 32 * 256 * 1024;
 
 /**
  * Send the video to YouTube piece by piece as it downloads, so the whole file is never held in
- * memory (Cloudflare gives a worker 128 MB). After a dropped piece it asks YouTube how much
+ * memory. After a dropped piece it asks YouTube how much
  * arrived and carries on from there.
  */
 async function uploadInChunks(location: string, stream: ReadableStream<Uint8Array> | null, length: number): Promise<any> {

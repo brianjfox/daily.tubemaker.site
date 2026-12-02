@@ -200,7 +200,7 @@ describe("composite episodes", () => {
     const { call, app, cookie } = await fresh({}, { mode: "transparent" });
     const { saveCapability } = await import("../src/heygen/presenter");
     await saveCapability("avatar-anna", { validatedPresets: [] });
-    const page = (await call("GET", "/shows/ai-daily")).text;
+    const page = (await call("GET", "/shows/ai-daily/settings")).text;
     expect(page).toContain('data-testid="presenter-placing"');
     expect(page).toContain("only the wide setting is used");
     expect(page).toContain('data-testid="ticker-symbols"');
@@ -208,7 +208,7 @@ describe("composite episodes", () => {
     const res = await app.request("/shows/ai-daily/presenter", { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded", origin: "http://localhost" }, body: "mode=green&framing=checked" });
     expect(res.status).toBe(303);
     expect(await capabilityOf("avatar-anna")).toMatchObject({ mode: "green", validatedPresets: ["wide", "medium", "close"] });
-    expect((await call("GET", "/shows/ai-daily")).text).toContain("framing checked");
+    expect((await call("GET", "/shows/ai-daily/settings")).text).toContain("framing checked");
   });
 
   test("FR-65: deleting an episode removes its files", async () => {
@@ -250,11 +250,9 @@ describe("go live (FR-63, IR-15)", () => {
     const ask = await call("POST", `/api/episodes/${ep.id}/approve`, {});
     expect(ask.status).toBe(409);
     expect(ask.json.needsConfirm).toBe(true);
-    expect(ask.json.error).toContain("old app is still posting");
+    expect(ask.json.error).toContain("The schedule is off (not live yet)");
 
-    const refuse = await call("POST", "/api/golive", { live: true });
-    expect(refuse.status).toBe(409);
-    expect((await call("POST", "/api/golive", { live: true, confirm: true })).json.live).toBe(true);
+    expect((await call("POST", "/api/golive", { live: true })).json.live).toBe(true);
     expect((await call("GET", "/")).text).not.toContain("Schedule is off: not posting");
     await tick();
     await waitIdle();

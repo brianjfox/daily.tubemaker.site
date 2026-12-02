@@ -15,7 +15,7 @@ import { media } from "../compose/media";
 import { services } from "../services";
 import { MIN_CLIP_SECONDS } from "../services/footage";
 import type { FootageCandidate } from "../services/types";
-import { DEFAULT_FOOTAGE_PERCENT, type ShowSnapshot } from "../show-types";
+import { DEFAULT_FOOTAGE_PERCENT, type AiChoice, type ShowSnapshot } from "../show-types";
 import { store } from "../store";
 import type { Footage, Run, StoryPart } from "../types";
 import { panel } from "../video/card";
@@ -85,7 +85,7 @@ const touch = (run: Run, what: string) => {
 const plain = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\.$/, "");
 
 /** Search the libraries in order and let the writing service pick; the first library with a fitting result wins. */
-async function find(kind: "video" | "photo", term: string, part: StoryPart): Promise<{ pick?: FootageCandidate; problems: string[] }> {
+async function find(kind: "video" | "photo", term: string, part: StoryPart, ai?: AiChoice): Promise<{ pick?: FootageCandidate; problems: string[] }> {
   const svc = services();
   const problems: string[] = [];
   for (const provider of await svc.footage.providers()) {
@@ -101,7 +101,7 @@ async function find(kind: "video" | "photo", term: string, part: StoryPart): Pro
     // Without preview pictures, or without the picker, the library's own first result is used.
     if (!seen.length || !svc.writer.pickFootage) return { pick: found[0]!, problems };
     try {
-      const i = await svc.writer.pickFootage({ headline: part.headline, text: part.text, kind, previews: seen.map((c) => c.preview!) });
+      const i = await svc.writer.pickFootage({ headline: part.headline, text: part.text, kind, previews: seen.map((c) => c.preview!), ai });
       if (i !== undefined && seen[i]) return { pick: seen[i]!, problems };
     } catch (e) {
       problems.push(`the results could not be looked at (${plain(e)})`);
@@ -164,7 +164,7 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
       }
       let terms: string[] = [];
       try {
-        terms = (await services().writer.footageTerms?.(parts.map((p) => ({ headline: p.headline, text: p.text })))) ?? [];
+        terms = (await services().writer.footageTerms?.(parts.map((p) => ({ headline: p.headline, text: p.text })), sh.ai?.footage)) ?? [];
       } catch (e) {
         log.info(`run ${run.id}: search phrases for stock video could not be written (${plain(e)}); using words from the headlines`);
       }
@@ -189,7 +189,7 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
       next.triedVideo = true;
       touch(run, `Looking for a video clip for story ${n} ("${next.term}")`);
       await store.saveRun(run);
-      const { pick, problems } = await find("video", next.term!, partOf(next)!);
+      const { pick, problems } = await find("video", next.term!, partOf(next)!, sh.ai?.footage);
       if (pick) {
         try {
           const path = join(files.ensure(files.workDir(run.id)), `footage-${next.key}.mp4`);
@@ -216,7 +216,7 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
       still.triedStill = true;
       touch(run, `Looking for a photo for story ${n} ("${still.term}")`);
       await store.saveRun(run);
-      const { pick, problems } = await find("photo", still.term!, partOf(still)!);
+      const { pick, problems } = await find("photo", still.term!, partOf(still)!, sh.ai?.footage);
       if (pick) {
         try {
           const imageId = await saveStill(await services().footage.fetchPhoto(pick.url));
