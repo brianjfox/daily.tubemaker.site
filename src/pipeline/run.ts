@@ -2,7 +2,7 @@ import { clock, config, log, sleep, writeTimeoutMs } from "../config";
 import { PlainError, withRetry, WriterError } from "../retry";
 import { services } from "../services";
 import { store } from "../store";
-import { ACTIVE, STATUS_LABEL, summarize, type Picture, type Run, type Status, type Step, type Story, type WriteAttempt } from "../types";
+import { ACTIVE, CHECKPOINT_TEXT, STATUS_LABEL, summarize, type Checkpoint, type Picture, type Run, type Status, type Step, type Story, type WriteAttempt } from "../types";
 import { dedupe, rank } from "./dedupe";
 import { answerSnippet, budget, countWords, finishDrafts, MAX_DRAFTS, nextAsk, sentenceRange, takeDraft, MAX_SECONDS, MIN_SECONDS, splitBlocks, joinParts, spokenText, type Written } from "./script";
 import type { FeedItem, PriceSeries } from "../services/types";
@@ -150,7 +150,7 @@ export const today = async () => localDateTime(clock.now(), (await store.setting
  * as they are now. Its id is made from the date, the show and a count, so two ticks starting the
  * same show's run at once write the same record rather than two.
  */
-export async function createRun(date: string, trigger: Run["trigger"], forShow?: Show): Promise<Run> {
+export async function createRun(date: string, trigger: Run["trigger"], forShow?: Show, opts: { stepByStep?: boolean } = {}): Promise<Run> {
   const show = forShow ?? (await defaultShow());
   const n0 = (await store.runsForDate(date)).filter((r) => r.showId === show.id).length + 1;
   // A deleted episode's id, or one left free by a deletion in between, is never taken again.
@@ -170,7 +170,8 @@ export async function createRun(date: string, trigger: Run["trigger"], forShow?:
     createdAt: now,
     attemptStartedAt: now,
     updatedAt: now,
-    history: [{ status: "waiting", at: now, note: `${trigger === "schedule" ? "Started by the daily schedule" : "Started with Run now"} for ${show.name}` }],
+    history: [{ status: "waiting", at: now, note: `${trigger === "schedule" ? "Started by the daily schedule" : "Started with Run now"} for ${show.name}${opts.stepByStep ? ", step by step" : ""}` }],
+    ...(opts.stepByStep ? { stepByStep: true } : {}),
   };
   await store.saveRun(run);
   log.info(`run ${run.id} created (${trigger})`);
@@ -235,28 +236,34 @@ async function alert(run: Run, what: string) {
   }
 }
 
-async function nextStep(run: Run): Promise<Step | "review" | "done"> {
+/** Whether a step-by-step run still has to stop at a checkpoint: it stops there once, until the owner approves it. */
+const gate = (run: Run, at: Checkpoint) => Boolean(run.stepByStep) && !run.approvedSteps?.includes(at);
+
+async function nextStep(run: Run): Promise<Step | "review" | "done" | { pause: Checkpoint }> {
   if (run.youtube) return "done";
   if (!run.stories) return "gather";
   if (!run.chosen) return "choose";
-  if (!run.script || !run.parts) return "write";
+  if (!run.script || !run.parts) return gate(run, "stories") ? { pause: "stories" } : "write";
+  if (gate(run, "script")) return { pause: "script" };
   if (run.mode === "composite") {
     const clips = run.clips;
     // The search for stock video and photos is part of preparing the pictures; it comes before they are drawn.
-    if (!clips || !run.pictures || (!run.video && (!run.footageDone || run.pictures.some((p) => !p.imageId)))) return "pictures";
+    if (!clips || !run.pictures || (!run.video && !run.footageDone)) return "pictures";
     if (!run.video) {
-      if (clips.some((c) => !c.raw && !c.heygenId)) return "render";
+      if (run.footage?.length && gate(run, "clips")) return { pause: "clips" };
+      if (run.pictures.some((p) => !p.imageId)) return "pictures";
+      if (clips.some((c) => !c.raw && !c.heygenId)) return gate(run, "presenter") ? { pause: "presenter" } : "render";
       if (clips.some((c) => !c.raw)) return "wait";
       if (clips.some((c) => !c.composed)) return "compose";
       return "join";
     }
   } else {
     if (!run.heygen && (!run.scenes || !run.pictures || run.pictures.some((p) => !p.imageId))) return "pictures";
-    if (!run.heygen) return "render";
+    if (!run.heygen) return gate(run, "presenter") ? { pause: "presenter" } : "render";
     if (!run.video) return "wait";
   }
-  // Until go-live is on, nothing is posted: every finished video waits for review (FR-63).
-  if (!run.approvedAt && (!(await isLive()) || (await store.settings()).preview)) return "review";
+  // Until go-live is on, nothing is posted: every finished video waits for review (FR-63). A step-by-step episode always does.
+  if (!run.approvedAt && (run.stepByStep || !(await isLive()) || (await store.settings()).preview)) return "review";
   return "post";
 }
 
@@ -312,6 +319,14 @@ async function execute(run: Run, lease: (ms: number) => Promise<void> = async ()
         if (run.status !== "review") {
           await setStatus(run, "review", "Waiting for your approval");
           await alert(run, "a video is waiting for your approval");
+        }
+        return "done";
+      }
+      if (typeof next === "object") {
+        // Step by step: stop here until the owner approves (continueRun).
+        if (run.status !== "paused" || run.pausedAt !== next.pause) {
+          run.pausedAt = next.pause;
+          await setStatus(run, "paused", `${CHECKPOINT_TEXT[next.pause].made}. Waiting for you to approve before ${CHECKPOINT_TEXT[next.pause].next}`);
         }
         return "done";
       }
@@ -604,7 +619,11 @@ const STEP_FNS: Record<Step, StepFn> = {
     }
     if (!run.pictures) return;
     // Stock video and photos for some stories, one search per turn (src/pipeline/footage.ts), before the pictures are drawn.
-    if (run.mode === "composite" && !run.footageDone && (await findFootage(run, sh)) === "again") return "again";
+    if (run.mode === "composite" && !run.footageDone) {
+      if ((await findFootage(run, sh)) === "again") return "again";
+      // Step by step: what was found is shown for approval before any picture is drawn.
+      if (run.stepByStep) return;
+    }
     const pic = run.pictures.find((p) => !p.imageId);
     if (!pic) return;
     const what = pictureName(run, pic);
@@ -834,17 +853,36 @@ async function getOr404(id: string) {
  * for that show is returned; once that show posted today the owner is asked first. Another show's
  * post does not count.
  */
-export async function runNow(confirm: boolean, showId?: string): Promise<Run> {
+export async function runNow(confirm: boolean, showId?: string, opts: { stepByStep?: boolean } = {}): Promise<Run> {
   const show = showId ? await getShow(showId) : await defaultShow();
   if (!show) throw new ActionError("Show not found.", 404);
   const date = await today();
   const runs = (await store.runsForDate(date)).filter((r) => r.showId === show.id);
-  const active = runs.find((r) => isRunning(r.id) || ACTIVE.includes(r.status));
+  // An episode waiting at a step-by-step stop counts as under way: it is opened rather than a second one started.
+  const active = runs.find((r) => isRunning(r.id) || ACTIVE.includes(r.status) || r.status === "paused");
   if (active) return (await store.getRun(active.id))!;
   if (runs.some((r) => r.youtube) && !confirm)
     throw new ActionError(`Today's ${show.name} episode is already on YouTube. Run again anyway? This will make and post a second ${show.name} video for today.`, 409, true);
-  const run = await createRun(date, "manual", show);
+  const run = await createRun(date, "manual", show, opts);
   void startRun(run.id);
+  return run;
+}
+
+/**
+ * Step by step: approve the checkpoint an episode waits at and go on to the next step. With finish,
+ * the episode is made without stopping again (it then posts or waits for review as any episode does).
+ */
+export async function continueRun(id: string, finish = false): Promise<Run> {
+  const run = await getOr404(id);
+  if (run.status !== "paused" || !run.pausedAt) throw new ActionError("Only a step-by-step episode that is waiting for you can be continued.");
+  if (isRunning(id)) return run;
+  const was = run.pausedAt;
+  run.approvedSteps = [...(run.approvedSteps ?? []), was];
+  run.pausedAt = undefined;
+  if (finish) run.stepByStep = undefined;
+  run.attemptStartedAt = clock.now().toISOString();
+  await setStatus(run, "waiting", `Approved by you: ${CHECKPOINT_TEXT[was].made.toLowerCase()}${finish ? "; finishing without more stops" : ""}`);
+  void startRun(id);
   return run;
 }
 
@@ -889,9 +927,9 @@ export async function retry(id: string): Promise<Run> {
 export async function startOver(id: string): Promise<Run> {
   const run = await getOr404(id);
   if (run.youtube) throw new ActionError("This episode is already on YouTube. Use Run now for a new one.");
-  if (!["failed", "needs_attention", "rejected", "skipped"].includes(run.status) || isRunning(id))
-    throw new ActionError(`Start over is only for failed, rejected, skipped or flagged episodes.`);
-  for (const k of ["stories", "olderStories", "found", "chosen", "proceedWithFew", "script", "parts", "signOn", "signOff", "scenes", "pictures", "lookUsed", "warnings", "scriptWords", "writing", "title", "description", "heygen", "video", "error", "failedStep", "approvedAt", "skippedReason", "sourceProblems", "postingStartedAt", "mode", "presenterMode", "clips", "fallbackNote", "footage", "footageDone", "join"] as const)
+  if (!["failed", "needs_attention", "rejected", "skipped", "paused"].includes(run.status) || isRunning(id))
+    throw new ActionError(`Start over is only for failed, rejected, skipped, flagged or waiting step-by-step episodes.`);
+  for (const k of ["stories", "olderStories", "found", "chosen", "proceedWithFew", "script", "parts", "signOn", "signOff", "scenes", "pictures", "lookUsed", "warnings", "scriptWords", "writing", "title", "description", "heygen", "video", "error", "failedStep", "approvedAt", "skippedReason", "sourceProblems", "postingStartedAt", "mode", "presenterMode", "clips", "fallbackNote", "footage", "footageDone", "join", "pausedAt", "approvedSteps"] as const)
     delete (run as any)[k];
   files.removeEpisode(id, "all");
   run.attemptStartedAt = clock.now().toISOString();
@@ -1034,7 +1072,9 @@ export async function deleteEpisode(id: string, confirm: boolean): Promise<{ id:
 /** FR-23: change the script while reviewing; the video is made again with the new script. */
 export async function editScript(id: string, script: string): Promise<Run> {
   const run = await getOr404(id);
-  if (run.status !== "review") throw new ActionError("The script can only be edited while the episode is ready for review.");
+  // A step-by-step episode waiting at its script: nothing is made yet, so only the words change.
+  const early = run.status === "paused" && run.pausedAt === "script";
+  if (run.status !== "review" && !early) throw new ActionError("The script can only be edited while the episode is ready for review, or while a step-by-step episode waits at its script.");
   const text = script.trim();
   if (!text) throw new ActionError("The script cannot be empty.", 400);
   const blocks = splitBlocks(text);
@@ -1044,6 +1084,10 @@ export async function editScript(id: string, script: string): Promise<Run> {
   run.parts = parts.map((p, i) => ({ ...p, text: spokenText(blocks[i]!).replace(/\s+/g, " ") }));
   run.script = joinParts(run.parts);
   run.scriptWords = countWords(run.script) - (run.parts.length - 1) + countWords(run.signOn ?? "") + countWords(run.signOff ?? "");
+  if (early) {
+    await setStatus(run, "paused", "Script edited by you");
+    return run;
+  }
   if (run.mode === "composite" && run.clips) {
     // New words for the story clips; a clip whose words did not change keeps its presenter clip.
     for (const c of run.clips) {

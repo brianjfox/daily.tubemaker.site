@@ -17,6 +17,7 @@ import { SECRET_NAMES, store, type SecretName } from "./store";
 import { ACTIVE, byNewest, SettingsSchema, type Run, type RunSummary, type Settings } from "./types";
 import { ConfirmApprovePage, ConfirmDeletePage, ConfirmRunPage, EpisodePage, EpisodesPage, LoginPage, SettingsPage, SetupPage } from "./web/pages";
 import { videoRoutes } from "./web/video-routes";
+import { clipRoutes } from "./web/clip-routes";
 import { serverRoutes } from "./web/server-routes";
 import { isLive } from "./golive";
 
@@ -312,7 +313,8 @@ export function createApp() {
     if (!run) return c.json({ error: "Episode not found." }, 404);
     const actions = {
       retry: run.status === "failed" && !run.youtube,
-      startOver: !run.youtube && ["failed", "needs_attention", "rejected", "skipped"].includes(run.status),
+      startOver: !run.youtube && ["failed", "needs_attention", "rejected", "skipped", "paused"].includes(run.status),
+      continue: run.status === "paused",
       proceed: run.status === "needs_attention" && run.error?.code === "too_few",
       approve: run.status === "review",
       reject: run.status === "review",
@@ -322,12 +324,12 @@ export function createApp() {
     return c.json({ episode: run, actions });
   });
   app.post("/api/runs", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { confirm?: boolean; showId?: string; all?: boolean };
+    const body = (await c.req.json().catch(() => ({}))) as { confirm?: boolean; showId?: string; all?: boolean; stepByStep?: boolean };
     if (body.all) {
       const runs = await pipeline.runAllNow(Boolean(body.confirm));
       return c.json({ episodes: runs, episode: runs[0] }, 202);
     }
-    const episode = await pipeline.runNow(Boolean(body.confirm), body.showId ? String(body.showId) : undefined);
+    const episode = await pipeline.runNow(Boolean(body.confirm), body.showId ? String(body.showId) : undefined, { stepByStep: body.stepByStep === true });
     await store.saveState({ lastRunShow: episode.showId });
     return c.json({ episode }, 202);
   });
@@ -391,6 +393,7 @@ export function createApp() {
   });
   serverRoutes(app);
   videoRoutes(app);
+  clipRoutes(app);
   showRoutes(app);
   app.post("/api/test/:service", async (c) => c.json(await testService(c.req.param("service"))));
 
@@ -484,16 +487,17 @@ export function createApp() {
     // Pressed on a show's own Episodes tab: messages go back there.
     const from = body.from && (await getShow(String(body.from))) ? String(body.from) : undefined;
     const home = from ? `/shows/${from}` : "/";
+    const stepByStep = body.stepByStep === "1";
     try {
       if (showId === "all") {
         const runs = await pipeline.runAllNow(body.confirm === "1");
         return back(c, "/", `Started ${runs.length} run${runs.length === 1 ? "" : "s"}: ${runs.map((r) => r.showName).join(", ")}.`);
       }
-      const run = await pipeline.runNow(body.confirm === "1", showId);
+      const run = await pipeline.runNow(body.confirm === "1", showId, { stepByStep });
       await store.saveState({ lastRunShow: run.showId });
       return c.redirect(`/episodes/${run.id}`, 303);
     } catch (e) {
-      if (e instanceof ActionError && e.needsConfirm) return c.html(<ConfirmRunPage message={e.message} showId={showId} from={from} />);
+      if (e instanceof ActionError && e.needsConfirm) return c.html(<ConfirmRunPage message={e.message} showId={showId} from={from} stepByStep={stepByStep} />);
       if (e instanceof ActionError) return back(c, home, e.message, "err");
       throw e;
     }
@@ -555,8 +559,8 @@ export function createApp() {
     const id = c.req.param("id");
     const body = await c.req.parseBody();
     try {
-      await pipeline.editScript(id, String(body.script ?? ""));
-      return back(c, `/episodes/${id}`, "Script saved. The video is being made again.");
+      const run = await pipeline.editScript(id, String(body.script ?? ""));
+      return back(c, `/episodes/${id}`, run.status === "paused" ? "Script saved. Nothing has been made yet; approve the step to go on." : "Script saved. The video is being made again.");
     } catch (e) {
       if (e instanceof ActionError) return back(c, `/episodes/${id}`, e.message, "err");
       throw e;

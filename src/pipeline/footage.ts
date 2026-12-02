@@ -8,6 +8,7 @@
 // Nothing here can fail an episode: every problem becomes a note on the story and a warning on
 // the episode, and the story is shown the usual way. One search is made per turn and saved, so a
 // restart carries on where it was.
+import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { clock, log } from "../config";
 import { files } from "../files/store";
@@ -84,31 +85,74 @@ const touch = (run: Run, what: string) => {
 };
 const plain = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\.$/, "");
 
-/** Search the libraries in order and let the writing service pick; the first library with a fitting result wins. */
-async function find(kind: "video" | "photo", term: string, part: StoryPart, ai?: AiChoice): Promise<{ pick?: FootageCandidate; problems: string[] }> {
+/**
+ * Search the libraries in order and let the writing service pick; the first library with a fitting
+ * result wins and the search stops there. With all, every library is searched, so everything found
+ * can be shown (the clip options page); the pick is still the one an episode would get.
+ */
+export async function searchFootage(
+  kind: "video" | "photo",
+  term: string,
+  part: Pick<StoryPart, "headline" | "text">,
+  ai?: AiChoice,
+  all = false,
+): Promise<{ pick?: FootageCandidate; found: FootageCandidate[]; problems: string[] }> {
   const svc = services();
   const problems: string[] = [];
+  const found: FootageCandidate[] = [];
+  let pick: FootageCandidate | undefined;
   for (const provider of await svc.footage.providers()) {
-    let found: FootageCandidate[];
+    let got: FootageCandidate[];
     try {
-      found = await svc.footage.search(provider, kind, term);
+      got = await svc.footage.search(provider, kind, term);
     } catch (e) {
       problems.push(plain(e));
       continue;
     }
-    if (!found.length) continue;
-    const seen = found.filter((c) => c.preview);
+    found.push(...got);
+    if (!got.length || pick) continue;
+    const seen = got.filter((c) => c.preview);
     // Without preview pictures, or without the picker, the library's own first result is used.
-    if (!seen.length || !svc.writer.pickFootage) return { pick: found[0]!, problems };
-    try {
-      const i = await svc.writer.pickFootage({ headline: part.headline, text: part.text, kind, previews: seen.map((c) => c.preview!), ai });
-      if (i !== undefined && seen[i]) return { pick: seen[i]!, problems };
-    } catch (e) {
-      problems.push(`the results could not be looked at (${plain(e)})`);
-      return { pick: found[0]!, problems };
+    if (!seen.length || !svc.writer.pickFootage) pick = got[0]!;
+    else {
+      try {
+        const i = await svc.writer.pickFootage({ headline: part.headline, text: part.text, kind, previews: seen.map((c) => c.preview!), ai });
+        if (i !== undefined && seen[i]) pick = seen[i]!;
+      } catch (e) {
+        problems.push(`the results could not be looked at (${plain(e)})`);
+        pick = got[0]!;
+      }
     }
+    if (pick && !all) break;
   }
-  return { problems };
+  return { pick, found, problems };
+}
+
+/** Download a found video as a story's clip and check it; the story keeps what it had when that fails. */
+export async function takeVideo(run: Run, f: Footage, pick: FootageCandidate) {
+  const path = join(files.ensure(files.workDir(run.id)), `footage-${f.key}.mp4`);
+  const fresh = `${path}.new.mp4`;
+  try {
+    await services().footage.download(pick.url, fresh);
+    const probe = await media().probe(fresh);
+    const seconds = probe.durationSec || pick.seconds || 0;
+    if (!probe.hasVideo) throw new Error("the file is not a video");
+    if (seconds < MIN_CLIP_SECONDS) throw new Error("the clip is too short");
+    renameSync(fresh, path);
+    const had = f.imageId;
+    Object.assign(f, { kind: "video", provider: pick.provider, credit: pick.credit, pageUrl: pick.pageUrl, preview: pick.preview, file: path, seconds: Math.round(seconds * 100) / 100, imageId: undefined, from: undefined, to: undefined, note: undefined });
+    if (had) await store.deleteImage(had).catch(() => {});
+  } finally {
+    rmSync(fresh, { force: true });
+  }
+}
+
+/** Fetch a found photo, cut it to the graphic box and make it the story's photo. */
+export async function takeStill(f: Footage, pick: FootageCandidate) {
+  const imageId = await saveStill(await services().footage.fetchPhoto(pick.url));
+  const had = f.imageId;
+  Object.assign(f, { kind: "still", provider: pick.provider, credit: pick.credit, pageUrl: pick.pageUrl, preview: pick.preview, imageId, file: undefined, seconds: undefined, from: undefined, to: undefined, note: undefined });
+  if (had) await store.deleteImage(had).catch(() => {});
 }
 
 /** Cut a photo to the graphic box's shape and save it as the app's own copy. */
@@ -156,10 +200,11 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
     if (!run.footage) {
       run.footage = [];
       // Scene pictures made before this search existed (an episode already under way) are left as they are.
-      if (!target || run.pictures?.some((p) => p.storyId && p.imageId)) return done();
+      // A step-by-step episode lists its stories even when the show asks for no clips, so the owner can choose some.
+      if ((!target && !run.stepByStep) || run.pictures?.some((p) => p.storyId && p.imageId)) return done();
       const providers = await services().footage.providers();
       if (!providers.length) {
-        note(run, `No story got a video clip: no Pixabay or Pexels key is saved. Add a free Pixabay key in Settings, or set this show's share of stories with a video clip to 0.`);
+        if (target) note(run, `No story got a video clip: no Pixabay or Pexels key is saved. Add a free Pixabay key in Settings, or set this show's share of stories with a video clip to 0.`);
         return done();
       }
       let terms: string[] = [];
@@ -174,7 +219,7 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
         term: terms[i] || fallbackTerm(parts[i]!.headline),
         kind: "none" as const,
       }));
-      touch(run, `Looking for video clips for ${target} of ${parts.length} stories`);
+      touch(run, target ? `Looking for video clips for ${target} of ${parts.length} stories` : "This show asks for no video clips; you can choose some yourself");
       await store.saveRun(run);
       return "again";
     }
@@ -189,16 +234,10 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
       next.triedVideo = true;
       touch(run, `Looking for a video clip for story ${n} ("${next.term}")`);
       await store.saveRun(run);
-      const { pick, problems } = await find("video", next.term!, partOf(next)!, sh.ai?.footage);
+      const { pick, problems } = await searchFootage("video", next.term!, partOf(next)!, sh.ai?.footage);
       if (pick) {
         try {
-          const path = join(files.ensure(files.workDir(run.id)), `footage-${next.key}.mp4`);
-          await services().footage.download(pick.url, path);
-          const probe = await media().probe(path);
-          const seconds = probe.durationSec || pick.seconds || 0;
-          if (!probe.hasVideo) throw new Error("the file is not a video");
-          if (seconds < MIN_CLIP_SECONDS) throw new Error("the clip is too short");
-          Object.assign(next, { kind: "video", provider: pick.provider, credit: pick.credit, pageUrl: pick.pageUrl, file: path, seconds: Math.round(seconds * 100) / 100, note: undefined });
+          await takeVideo(run, next, pick);
           touch(run, `Found a video clip for story ${n}`);
         } catch (e) {
           next.note = `A video clip was found but could not be used (${plain(e)}).`;
@@ -216,11 +255,10 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
       still.triedStill = true;
       touch(run, `Looking for a photo for story ${n} ("${still.term}")`);
       await store.saveRun(run);
-      const { pick, problems } = await find("photo", still.term!, partOf(still)!, sh.ai?.footage);
+      const { pick, problems } = await searchFootage("photo", still.term!, partOf(still)!, sh.ai?.footage);
       if (pick) {
         try {
-          const imageId = await saveStill(await services().footage.fetchPhoto(pick.url));
-          Object.assign(still, { kind: "still", provider: pick.provider, credit: pick.credit, pageUrl: pick.pageUrl, imageId, note: undefined });
+          await takeStill(still, pick);
           touch(run, `Found a photo for story ${n}`);
         } catch (e) {
           still.note = `A photo was found but could not be used (${plain(e)}).`;

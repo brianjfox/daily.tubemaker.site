@@ -187,6 +187,9 @@ export function DashboardPage(p: DashboardView) {
               </select>
             </>
           ) : null}
+          <label class="check small" style="margin:0" title="Stop for your approval after the stories, the script, the video clips and the pictures, before anything is sent to HeyGen">
+            <input type="checkbox" name="stepByStep" value="1" data-testid="step-by-step" /> Step by step
+          </label>
           <button class="btn primary" type="submit" data-testid="run-now">
             Run now
           </button>

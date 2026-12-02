@@ -7,6 +7,7 @@ import type { Choice } from "../services/types";
 import { raw } from "hono/html";
 import { Flash, Page, SettingsTabs, StatusBadge, StoryAgeNote, fmtDateTime, fmtDay } from "./layout";
 import { BackgroundSection, EpisodeScenes, VideoLookFields } from "./video-look";
+import { EpisodeClipChoices, PausedPanel } from "./clip-pages";
 import { DEFAULT_PROMPT } from "../shows/defaultPrompt";
 import { choiceText } from "../services/ai-providers";
 import { paceOf, voiceText } from "../heygen/voice";
@@ -313,7 +314,7 @@ export function ConfirmApprovePage({ id, message }: { id: string; message: strin
   );
 }
 
-export function ConfirmRunPage({ message, showId, from }: { message: string; showId?: string; /** The show page Run now was pressed on, to go back to. */ from?: string }) {
+export function ConfirmRunPage({ message, showId, from, stepByStep }: { message: string; showId?: string; /** The show page Run now was pressed on, to go back to. */ from?: string; stepByStep?: boolean }) {
   return (
     <Page title="Run again?" nav="dashboard">
       <div class="card" style="max-width:560px">
@@ -324,6 +325,7 @@ export function ConfirmRunPage({ message, showId, from }: { message: string; sho
             <input type="hidden" name="confirm" value="1" />
             {showId ? <input type="hidden" name="showId" value={showId} /> : null}
             {from ? <input type="hidden" name="from" value={from} /> : null}
+            {stepByStep ? <input type="hidden" name="stepByStep" value="1" /> : null}
             <button class="btn primary" type="submit">
               Yes, run again
             </button>
@@ -481,7 +483,9 @@ export function EpisodePage({ run, settings, reconnect, showId, msg, kind }: { r
     </form>
   );
   const failed = run.status === "failed";
-  const canStartOver = !run.youtube && ["failed", "needs_attention", "rejected", "skipped"].includes(run.status);
+  const canStartOver = !run.youtube && ["failed", "needs_attention", "rejected", "skipped", "paused"].includes(run.status);
+  // A step-by-step episode waiting at its script: the words can still be changed, and nothing is made yet.
+  const earlyEdit = run.status === "paused" && run.pausedAt === "script";
   return (
     <Page title={run.title || `Episode ${run.id}`} nav="dashboard" refresh={active ? 5 : undefined}>
       <p data-testid="episode-back">{showId ? <a href={`/shows/${showId}`}>← {run.showName ?? "The show"}: episodes</a> : <a href="/episodes">← All episodes</a>}</p>
@@ -491,7 +495,8 @@ export function EpisodePage({ run, settings, reconnect, showId, msg, kind }: { r
           <h1 {...menuAttrs(run)}>{run.title || `Episode for ${fmtDay(run.date)}`}</h1>
           <p class="sub">
             <span data-testid="episode-show-name">{run.showName ?? "AI Daily"}</span> · {fmtDay(run.date)} ·{" "}
-            {run.trigger === "schedule" ? "started by the schedule" : "started with Run now"} · <StatusBadge status={run.status} />
+            {run.trigger === "schedule" ? "started by the schedule" : "started with Run now"}
+            {run.stepByStep ? ", step by step" : ""} · <StatusBadge status={run.status} />
           </p>
         </div>
         <div class="row">
@@ -515,6 +520,7 @@ export function EpisodePage({ run, settings, reconnect, showId, msg, kind }: { r
         </p>
       ) : null}
       <Flash msg={msg} kind={kind} />
+      <PausedPanel run={run} />
       <ReconnectNotice show={reconnect && run.error?.code === "youtube_auth"} />
       {run.error && (run.status === "failed" || run.status === "needs_attention") ? (
         <div class="notice err" role="alert" data-testid="error">
@@ -670,16 +676,16 @@ export function EpisodePage({ run, settings, reconnect, showId, msg, kind }: { r
             <strong>Sign-on:</strong> {run.signOn}
           </p>
         ) : null}
-        {run.status === "review" ? (
+        {run.status === "review" || earlyEdit ? (
           <form method="post" action={`/episodes/${run.id}/script`}>
-            <label for="script">Edit before approving (saving makes the video again with the new script, at HeyGen's usual cost)</label>
+            <label for="script">{earlyEdit ? "Edit before approving (nothing has been made yet, so saving costs nothing)" : "Edit before approving (saving makes the video again with the new script, at HeyGen's usual cost)"}</label>
             <p class="hint">Keep the lines with only --- between stories. The sign-on and sign-off are set in the show's Settings tab, or in the global Settings.</p>
             <textarea id="script" name="script" style="min-height:320px">
               {run.script}
             </textarea>
             <div class="row" style="margin-top:8px">
               <button class="btn" type="submit">
-                Save and make the video again
+                {earlyEdit ? "Save script" : "Save and make the video again"}
               </button>
             </div>
           </form>
@@ -696,6 +702,7 @@ export function EpisodePage({ run, settings, reconnect, showId, msg, kind }: { r
           </p>
         ) : null}
       </section>
+      <EpisodeClipChoices run={run} />
       <EpisodeScenes run={run} />
 
       <section class="card" aria-labelledby="h-sources">

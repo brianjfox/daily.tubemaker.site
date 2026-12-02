@@ -69,7 +69,7 @@ nav.subtabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 16px}nav.subtabs a{di
 export function badgeClass(status: Status) {
   if (status === "posted") return "b-ok";
   if (status === "failed") return "b-bad";
-  if (status === "needs_attention" || status === "review") return "b-warn";
+  if (status === "needs_attention" || status === "review" || status === "paused") return "b-warn";
   if (status === "skipped" || status === "rejected") return "b-muted";
   return "b-info";
 }

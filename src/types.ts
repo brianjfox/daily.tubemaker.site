@@ -110,6 +110,7 @@ export const STATUSES = [
   "preparing",
   "rendering",
   "composing",
+  "paused",
   "review",
   "posting",
   "posted",
@@ -127,6 +128,7 @@ export const STATUS_LABEL: Record<Status, string> = {
   preparing: "Preparing pictures",
   rendering: "Rendering presenter",
   composing: "Composing video",
+  paused: "Waiting for you",
   review: "Ready for review",
   posting: "Posting",
   posted: "Posted",
@@ -149,6 +151,21 @@ export const STEP_LABEL: Record<Step, string> = {
   compose: "Composing the clips",
   join: "Joining the clips and adding the ticker",
   post: "Posting to YouTube",
+};
+
+/**
+ * Where a step-by-step episode stops and waits for the owner before going on: after the stories are
+ * chosen, after the script is written, after the video clips and photos are found, and before
+ * HeyGen is asked for the presenter (the first step that costs HeyGen credit).
+ */
+export const CHECKPOINTS = ["stories", "script", "clips", "presenter"] as const;
+export type Checkpoint = (typeof CHECKPOINTS)[number];
+/** What was made at each stop, and what going on does. */
+export const CHECKPOINT_TEXT: Record<Checkpoint, { made: string; next: string }> = {
+  stories: { made: "The stories are chosen", next: "the writing service writes the script" },
+  script: { made: "The script is written", next: "the app plans the scenes and looks for a video clip or photo for some of the stories" },
+  clips: { made: "The video clips and photos are chosen", next: "the scene pictures are drawn" },
+  presenter: { made: "The scene pictures are drawn", next: "HeyGen films the presenter, which uses HeyGen credit, and the video is put together" },
 };
 
 export type StorySource = { outlet: string; title: string; url: string; publishedAt: string };
@@ -232,6 +249,13 @@ export type Run = {
   attemptStartedAt: string;
   updatedAt: string;
   history: { status: Status; at: string; note?: string }[];
+  /**
+   * Step by step: the run stops at each checkpoint (status "paused", pausedAt says which) until the
+   * owner approves it; approvedSteps are the checkpoints already approved.
+   */
+  stepByStep?: boolean;
+  pausedAt?: Checkpoint;
+  approvedSteps?: Checkpoint[];
   /** When the run last did something, and what: shown on the episode page so a stalled step is visible. */
   activityAt?: string;
   activity?: string;
@@ -318,6 +342,10 @@ export type Footage = {
   /** Who made it, and its page at the provider, for the credits in the video's description. */
   credit?: string;
   pageUrl?: string;
+  /** Its small preview picture at the library, for the episode page. */
+  preview?: string;
+  /** Set when the owner chose it (or removed it) on the story's clip options page. */
+  chosenBy?: "you";
   /** A video: the downloaded file and its length. */
   file?: string;
   seconds?: number;

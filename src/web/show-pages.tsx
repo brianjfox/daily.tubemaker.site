@@ -84,6 +84,9 @@ export function ShowEpisodesPage(p: { show: ShowHead; runs: RunSummary[]; settin
         <form method="post" action="/run-now" class="row">
           <input type="hidden" name="showId" value={p.show.id} />
           <input type="hidden" name="from" value={p.show.id} />
+          <label class="check small" style="margin:0" title="Stop for your approval after the stories, the script, the video clips and the pictures, before anything is sent to HeyGen">
+            <input type="checkbox" name="stepByStep" value="1" data-testid="step-by-step" /> Step by step
+          </label>
           <button class="btn primary" type="submit" data-testid="run-now">
             Run now
           </button>
