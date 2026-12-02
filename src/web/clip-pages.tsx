@@ -191,7 +191,9 @@ export function ClipOptionsPage({ run, o, error, msg, kind }: { run: Run; o?: Cl
           </section>
           {o.problems.length ? (
             <div class="notice warn" data-testid="clip-problems">
-              {o.problems.join("; ")}
+              {o.problems.map((p) => (
+                <div>{p}.</div>
+              ))}
             </div>
           ) : null}
           {o.candidates.length ? (

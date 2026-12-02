@@ -79,6 +79,15 @@ export const isRefused = (host: string) => {
   return refused.has(name);
 };
 export const forgetRefusals = () => refused.clear();
+/** The site that refused: YouTube when the page only embeds a YouTube video, else the page's own site. */
+export const refuser = (err: string, pageUrl: string) => (/\[youtube(:\w+)?\]/i.test(err) ? "youtube.com" : hostOf(pageUrl));
+/** Why a site's videos were left out, for the owner. YouTube's sign-in is a viewer's, which the publishing connection is not. */
+export function refusalNote(site: string, n: number): string {
+  const what = `so the ${n === 1 ? "video" : `${n} videos`} found there could not be used`;
+  if (site === "YouTube")
+    return `YouTube will not let this server watch its videos: it takes the server for a robot and asks for a viewer's sign-in. The app's YouTube connection does not count for this, because it only allows publishing to your channel, ${what}`;
+  return `${site} turns this server away (it asks for a sign-in), ${what}`;
+}
 
 /** Pages that cannot be one video: search pages, channels, playlists and the like. */
 export function maybeVideoPage(url: string): boolean {
@@ -212,10 +221,10 @@ function why(err: string): string {
 }
 
 /** What video a page holds; nothing when yt-dlp finds none it can read, and "refused" when the site turns this server away. */
-async function describe(pageUrl: string): Promise<{ c?: FootageCandidate; refused?: boolean }> {
+async function describe(pageUrl: string): Promise<{ c?: FootageCandidate; refused?: string }> {
   try {
     const r = await run(["--dump-single-json", "--no-playlist", "--skip-download", "--no-warnings", "--socket-timeout", "15", "--", pageUrl], 30_000);
-    if (r.code !== 0) return refusedServer(r.err) ? { refused: true } : {};
+    if (r.code !== 0) return refusedServer(r.err) ? { refused: refuser(r.err, pageUrl) } : {};
     const c = candidateFrom(JSON.parse(r.out), pageUrl);
     return c ? { c } : {};
   } catch (e) {
@@ -300,7 +309,7 @@ export async function webSearch(term: string, mode: WebClipMode): Promise<Found>
     const batch = look.slice(i, i + POOL).filter((u) => (isRefused(hostOf(u)) ? (count(hostOf(u)), false) : true));
     const got = await Promise.all(batch.map(describe));
     got.forEach((g, j) => {
-      const host = hostOf(batch[j]!);
+      const host = g.refused ?? hostOf(batch[j]!);
       if (g.refused) {
         refused.set(siteName(host), Date.now() + REFUSED_MS);
         count(host);
@@ -310,7 +319,7 @@ export async function webSearch(term: string, mode: WebClipMode): Promise<Found>
       if (c && !out.some((x) => x.id === c.id) && (mode === "any" || reuseAllowed(c.site ?? "", c.license))) out.push(c);
     });
   }
-  const notes = [...turnedAway].map(([site, n]) => `${site} turns this server away (it asks for a sign-in), so the ${n === 1 ? "video" : `${n} videos`} found there could not be used`);
+  const notes = [...turnedAway].map(([site, n]) => refusalNote(site, n));
   const list = out.slice(0, FOOTAGE_RESULTS);
   if (found.size > 60) found.clear();
   found.set(k, { at: Date.now(), list, notes });
@@ -328,7 +337,7 @@ export async function webDownload(pageUrl: string, path: string): Promise<void> 
   );
   if (r.code === null) throw new PlainError("The web video took too long to download.");
   if (r.code !== 0) {
-    if (refusedServer(r.err)) refused.set(siteName(hostOf(pageUrl)), Date.now() + REFUSED_MS);
+    if (refusedServer(r.err)) refused.set(siteName(refuser(r.err, pageUrl)), Date.now() + REFUSED_MS);
     throw new PlainError(`The web video could not be downloaded: ${why(r.err)}.`);
   }
   if (!existsSync(path)) throw new PlainError(`The web video is more than the ${Math.round(MAX_VIDEO_BYTES / 1048576)} MB allowed.`);
