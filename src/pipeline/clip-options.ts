@@ -1,14 +1,17 @@
 // Video clip options for one story of an episode: what the stock libraries find for a search
 // phrase, and which result the app would pick, without making anything. It needs only a written
 // script, so it never asks HeyGen for anything. While a step-by-step episode waits at its video
-// clips stop, the owner can also choose one of the results for the story, or none.
+// clips stop, the owner can also choose one of the results for the story, or none. The same can be
+// done while a finished video waits for review: only that story's clip is then composed again and
+// the clips joined again, from the presenter clips already made.
+import { existsSync } from "node:fs";
 import { ActionError } from "../errors";
 import { services } from "../services";
 import type { FootageCandidate, FootageProvider } from "../services/types";
 import { store } from "../store";
 import type { Footage, Run, StoryPart } from "../types";
 import { fallbackTerm, searchFootage, takeStill, takeVideo } from "./footage";
-import { isRunning } from "./run";
+import { isRunning, remakeStory } from "./run";
 
 export type ClipKind = "video" | "photo";
 
@@ -42,8 +45,14 @@ function storyOf(run: Run, n: number): StoryPart {
 
 /** Why a clip cannot be chosen for this episode's stories now ("" when it can). */
 export function chooseBlocked(run: Run, storyId?: string): string {
+  if (run.status === "review") {
+    if (run.mode !== "composite" || !run.clips?.length) return "This episode's video was made by HeyGen with its own background picture, so it shows no video clips and none can be chosen.";
+    // Composing again needs every presenter clip; without them HeyGen would have to be asked again.
+    if (run.clips.some((c) => !c.raw || !existsSync(c.raw))) return "This episode's presenter clips are no longer on the disk, so its video cannot be put together again with another clip.";
+    return "";
+  }
   if (run.status !== "paused" || run.pausedAt !== "clips")
-    return 'A clip can be chosen while a step-by-step episode waits at its video clips step (start one with "Step by step" next to Run now). Here you can only look at what a search finds.';
+    return 'A clip can be chosen while a step-by-step episode waits at its video clips step (start one with "Step by step" next to Run now), or while a finished video waits for review. Here you can only look at what a search finds.';
   if (storyId && !run.footage?.some((f) => f.storyId === storyId)) return "This story is not part of this episode's clip search.";
   return "";
 }
@@ -84,12 +93,26 @@ export async function chooseClip(id: string, n: number, choice: ClipChoice): Pro
   const part = storyOf(run, n);
   const blocked = isRunning(id) ? "This episode is being worked on right now." : chooseBlocked(run, part.storyId);
   if (blocked) throw new ActionError(blocked, 409);
-  const f = run.footage!.find((x) => x.storyId === part.storyId)!;
+  const atReview = run.status === "review";
+  let f = run.footage?.find((x) => x.storyId === part.storyId);
+  if (!f) {
+    // An episode made without a clip search (a show that asks for none, or no library key at the time).
+    f = { key: run.clips?.find((c) => c.storyId === part.storyId)?.key ?? `story-${n}`, storyId: part.storyId, kind: "none" };
+    run.footage = [...(run.footage ?? []), f];
+  }
+  const had = f.kind;
+  // At review the video is put together again with the change; a photo coming or going changes the story's scene picture.
+  const remake = async (message: string) => {
+    if (!atReview) return message;
+    await remakeStory(run, part.storyId, had === "still" || f!.kind === "still", `Story ${n}'s video clip or photo was changed by you; composing that story again`);
+    return `${message} The video is being put together again: only this story is composed again, then the clips are joined. HeyGen is not asked for anything.`;
+  };
   if ("none" in choice) {
+    if (had === "none") return { run, message: `Story ${n} already has no video clip or photo.` };
     if (f.imageId) await store.deleteImage(f.imageId).catch(() => {});
     Object.assign(f, { kind: "none", provider: undefined, credit: undefined, pageUrl: undefined, preview: undefined, file: undefined, seconds: undefined, imageId: undefined, from: undefined, to: undefined, note: "Removed by you.", chosenBy: "you" });
     await store.saveRun(run);
-    return { run, message: `Story ${n} will be shown without a video clip or photo.` };
+    return { run, message: await remake(`Story ${n} will be shown without a video clip or photo.`) };
   }
   const kind: ClipKind = choice.kind === "photo" ? "photo" : "video";
   const term = String(choice.term ?? "").trim().slice(0, 100);
@@ -111,5 +134,5 @@ export async function chooseClip(id: string, n: number, choice: ClipChoice): Pro
   }
   Object.assign(f, { term, chosenBy: "you" });
   await store.saveRun(run);
-  return { run, message: `Story ${n} now has the ${kind === "video" ? "video clip" : "photo"} by ${pick.credit}.` };
+  return { run, message: await remake(`Story ${n} now has the ${kind === "video" ? "video clip" : "photo"} by ${pick.credit}.`) };
 }

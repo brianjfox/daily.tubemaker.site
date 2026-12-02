@@ -2,7 +2,7 @@
 // the video clips and the pictures, before HeyGen is asked for anything) and a story's video clip
 // options page (what the libraries find, with nothing made).
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { episode, fakeControl, fresh, store, waitIdle } from "./helpers";
 import type { Run } from "../src/types";
 
@@ -255,6 +255,88 @@ describe("video clip options for a story", () => {
     expect(ep.footage!.length).toBe(ep.parts!.length);
     expect(ep.footage!.every((f) => f.kind === "none")).toBe(true);
     expect(fakeControl.footageSearches).toHaveLength(0);
+  });
+});
+
+describe("swapping a clip while the video waits for review", () => {
+  test("another clip, none, or a photo: only that story is composed again, the clips are joined again, and HeyGen is not asked", async () => {
+    const { call } = await fresh({ preview: true }, { mode: "transparent" });
+    await store.saveSecrets({ pexelsKey: "pexels-key-123456" });
+    const r = await call("POST", "/api/runs", {});
+    await waitIdle();
+    const id = r.json.episode.id as string;
+    let ep = (await episode(call, id)).episode as Run;
+    expect(ep.status).toBe("review");
+    const asked = heygenAsked();
+    const numberOf = (f: { storyId: string }) => ep.parts!.findIndex((p) => p.storyId === f.storyId) + 1;
+    const made = (key: string) => JSON.parse(readFileSync(ep.clips!.find((c) => c.key === key)!.composed!, "utf8"));
+    const withVideo = ep.footage!.find((f) => f.kind === "video")!;
+    const without = ep.footage!.find((f) => f.kind === "none")!;
+    const a = numberOf(withVideo);
+    const others = ep.clips!.filter((c) => c.key !== withVideo.key).map((c) => [c.key, c.composeSeconds, c.raw]);
+    expect((await call("GET", `/episodes/${id}/clips/${a}`)).text).toContain('data-testid="swap-note"');
+
+    // Another clip.
+    const o = (await call("GET", `/api/episodes/${id}/clips/${a}?q=${encodeURIComponent("server room")}`)).json.options;
+    expect(o.canChoose).toBe(true);
+    const swapped = await call("PUT", `/api/episodes/${id}/clips/${a}`, { provider: "pexels", id: o.candidates[1].id, kind: "video", term: "server room" });
+    expect(swapped.status).toBe(200);
+    expect(swapped.json.message).toContain("HeyGen is not asked");
+    await waitIdle();
+    ep = (await episode(call, id)).episode;
+    expect(ep.status).toBe("review");
+    expect(ep.video).toBeDefined();
+    const fa = ep.footage!.find((f) => f.storyId === withVideo.storyId)!;
+    expect(fa).toMatchObject({ kind: "video", pageUrl: o.candidates[1].pageUrl, chosenBy: "you" });
+    expect(made(fa.key).cutaway).toEqual({ from: fa.from, to: fa.to });
+    // The other clips were not composed again, and their presenter clips are the same files.
+    expect(ep.clips!.filter((c) => c.key !== fa.key).map((c) => [c.key, c.composeSeconds, c.raw])).toEqual(others);
+    expect(heygenAsked()).toBe(asked);
+
+    // None.
+    expect((await call("PUT", `/api/episodes/${id}/clips/${a}`, { none: true })).status).toBe(200);
+    await waitIdle();
+    ep = (await episode(call, id)).episode;
+    expect(ep.status).toBe("review");
+    expect(made(fa.key).cutaway).toBeUndefined();
+
+    // A photo for a story that had nothing: its scene picture is drawn again with the photo.
+    const b = numberOf(without);
+    const before = ep.pictures!.find((p) => p.storyId === without.storyId)!;
+    expect(before.graphic).not.toBe("photo");
+    const photos = (await call("GET", `/api/episodes/${id}/clips/${b}?kind=photo&q=robot`)).json.options;
+    expect((await call("PUT", `/api/episodes/${id}/clips/${b}`, { provider: "pexels", id: photos.candidates[0].id, kind: "photo", term: "robot" })).status).toBe(200);
+    await waitIdle();
+    ep = (await episode(call, id)).episode;
+    expect(ep.status).toBe("review");
+    const after = ep.pictures!.find((p) => p.storyId === without.storyId)!;
+    expect(after.graphic).toBe("photo");
+    expect(after.imageId).not.toBe(before.imageId);
+    // And the photo taken away again: the headline card or chart is back.
+    expect((await call("PUT", `/api/episodes/${id}/clips/${b}`, { none: true })).status).toBe(200);
+    await waitIdle();
+    ep = (await episode(call, id)).episode;
+    expect(ep.pictures!.find((p) => p.storyId === without.storyId)!.graphic).not.toBe("photo");
+    expect(heygenAsked()).toBe(asked);
+
+    // Approved: posted once, crediting only what is in the video; then nothing can be chosen any more.
+    await call("POST", `/api/episodes/${id}/approve`, { confirm: true });
+    await waitIdle();
+    ep = (await episode(call, id)).episode;
+    expect(ep.status).toBe("posted");
+    expect(fakeControl.youtubeUploads).toHaveLength(1);
+    expect(fakeControl.youtubeUploads[0]!.description).not.toContain(o.candidates[1].pageUrl);
+    expect((await call("PUT", `/api/episodes/${id}/clips/${a}`, { none: true })).status).toBe(409);
+  });
+
+  test("a video HeyGen made with its own background has no clips to swap", async () => {
+    const { call } = await fresh({ preview: true }, { mode: "fallback" });
+    await store.saveSecrets({ pexelsKey: "pexels-key-123456" });
+    const r = await call("POST", "/api/runs", {});
+    await waitIdle();
+    const o = (await call("GET", `/api/episodes/${r.json.episode.id}/clips/1`)).json.options;
+    expect(o.canChoose).toBe(false);
+    expect(o.whyNot).toContain("own background");
   });
 });
 

@@ -1,3 +1,4 @@
+import { join as pathJoin } from "node:path";
 import { clock, config, log, sleep, writeTimeoutMs } from "../config";
 import { PlainError, withRetry, WriterError } from "../retry";
 import { services } from "../services";
@@ -884,6 +885,28 @@ export async function continueRun(id: string, finish = false): Promise<Run> {
   await setStatus(run, "waiting", `Approved by you: ${CHECKPOINT_TEXT[was].made.toLowerCase()}${finish ? "; finishing without more stops" : ""}`);
   void startRun(id);
   return run;
+}
+
+/**
+ * After a story's video clip or photo was changed while its episode waits for review: that story's
+ * clip is composed again (its scene picture drawn again when a photo came or went) and the clips are
+ * joined again. The presenter clips are kept, so HeyGen is asked for nothing.
+ */
+export async function remakeStory(run: Run, storyId: string, redraw: boolean, note: string): Promise<void> {
+  const c = run.clips?.find((x) => x.kind === "story" && x.storyId === storyId);
+  if (c) Object.assign(c, { composed: undefined, composeAttempts: undefined, composeSeconds: undefined, error: undefined });
+  const pic = redraw ? run.pictures?.find((p) => p.storyId === storyId) : undefined;
+  if (pic) {
+    if (pic.imageId) await store.deleteImage(pic.imageId).catch(() => {});
+    Object.assign(pic, { imageId: undefined, attempts: undefined, startedAt: undefined, error: undefined });
+    // The picture as written out for composing is made again from the new one.
+    files.remove(pathJoin(files.workDir(run.id), `plate-${pic.key}.png`));
+  }
+  run.video = undefined;
+  run.join = undefined;
+  run.attemptStartedAt = clock.now().toISOString();
+  await setStatus(run, "composing", note);
+  void startRun(run.id);
 }
 
 /** "Run all enabled shows": one run each; asks first when any of them already posted today. */

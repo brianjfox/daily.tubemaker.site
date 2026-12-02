@@ -80,7 +80,9 @@ export function EpisodeClipChoices({ run }: { run: Run }) {
           ? "This episode uses HeyGen's own background picture, so it shows no video clips. You can still see what the stock libraries find for a story."
           : blocked
           ? "See what the stock libraries find for a story. Looking costs nothing at HeyGen and changes nothing in this episode."
-          : "Open a story's options to see what else the libraries find, and choose another clip, a photo, or none."}
+          : run.status === "review"
+            ? "Open a story's options to swap its clip for another, a photo, or none. Only that story is composed again and the clips joined again; HeyGen is not asked for anything."
+            : "Open a story's options to see what else the libraries find, and choose another clip, a photo, or none."}
       </p>
       <table class="list">
         <thead>
@@ -173,6 +175,12 @@ export function ClipOptionsPage({ run, o, error, msg, kind }: { run: Run; o?: Cl
               Libraries searched: {o.libraries.map((l) => LIBRARY[l]).join(", then ") || "none"}. Nothing here is sent to HeyGen. Each search asks the AI service once or twice to pick among the
               results, as an episode does.
             </p>
+            {o.canChoose && run.status === "review" ? (
+              <p class="notice small" data-testid="swap-note">
+                Choosing here puts the video together again: this story is composed again and the clips are joined again, which takes a few minutes. The presenter clips are kept, so HeyGen is not
+                asked for anything. The episode comes back to "Ready for review" when it is done.
+              </p>
+            ) : null}
             {o.whyNot ? (
               <p class="notice small" data-testid="choose-blocked">
                 {o.whyNot}
