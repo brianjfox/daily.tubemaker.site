@@ -32,6 +32,8 @@ const Direction = (what: string) => z.string().trim().max(DIRECTION_MAX, `${what
 /** The AI services a show can use, and the jobs it picks one for. */
 export const AI_PROVIDERS = ["anthropic", "openai", "venice"] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
+export const WEB_CLIPS = ["off", "reuse", "any"] as const;
+export type WebClips = (typeof WEB_CLIPS)[number];
 export const AI_JOBS = ["write", "sources", "footage"] as const;
 export type AiJob = (typeof AI_JOBS)[number];
 /** A service and one of its models; "" as the model means the service's default. */
@@ -126,6 +128,11 @@ export const ShowFieldsSchema = z.object({
   maxSentences: z.coerce.number().int(SENTENCES_MSG("maximum")).min(1, SENTENCES_MSG("maximum")).max(SENTENCES_LIMIT, SENTENCES_MSG("maximum")).default(DEFAULT_MAX_SENTENCES),
   /** About this share of an episode's stories, in percent, get a stock video clip (or a photo in the graphic box); 0 turns it off. */
   footagePercent: z.coerce.number().int(FOOTAGE_MSG).min(0, FOOTAGE_MSG).max(100, FOOTAGE_MSG).default(DEFAULT_FOOTAGE_PERCENT),
+  /**
+   * Whether the web is searched for video clips too (through Venice's search, before the stock
+   * libraries): off, only video whose page says it may be reused, or video from any site.
+   */
+  webClips: z.enum(WEB_CLIPS).default("off"),
   /** Stock symbols whose prices scroll in the ticker between the headlines (FR-56); may be empty. */
   tickerSymbols: z
     .union([z.string(), z.array(z.string())])
@@ -183,6 +190,8 @@ export type ShowSnapshot = {
   maxSentences?: number;
   /** The share of stories that get a stock video clip or photo, in percent; runs started before this existed: none. */
   footagePercent?: number;
+  /** Whether the web is searched for video clips; runs started before this existed: off. */
+  webClips?: WebClips;
   /** Who the show is written for and how much humor it has; runs started before these existed: nothing said. */
   audience?: string;
   humor?: HumorLevel;

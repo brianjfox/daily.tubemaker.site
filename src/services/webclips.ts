@@ -1,0 +1,285 @@
+// Video clips found by searching the web, for shows that switch this on (a show's Settings tab,
+// Look). Venice's search service (its key is saved in Settings) finds pages for a story's search
+// phrase; yt-dlp, a free program the app downloads into its data folder, reads what video each page
+// holds (length, preview picture, maker, licence) and later downloads the chosen one.
+//
+// A show chooses which sites video may be taken from: "reuse" keeps only video that says it may be
+// reused (public domain, CC0 or Creative Commons Attribution, or a site that publishes only such
+// video); "any" takes video from any site, which leaves the question of rights to the owner.
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { config, log } from "../config";
+import { PlainError, TransientError, withRetry } from "../retry";
+import { store } from "../store";
+import { PROVIDERS } from "./ai-providers";
+import { FOOTAGE_RESULTS, MAX_VIDEO_BYTES, MIN_CLIP_SECONDS } from "./footage";
+import type { FootageCandidate, WebClipMode } from "./types";
+
+/** Web videos longer than this are not considered (the whole file is downloaded to find its best part). */
+export const MAX_WEB_SECONDS = 600;
+/** How many found pages are looked into per search, and how many at once. */
+export const WEB_PAGES = 8;
+const POOL = 4;
+
+/** Sites that publish only video free to reuse (public domain or a free licence of their own). */
+export const REUSE_SITES = ["commons.wikimedia.org", "nasa.gov", "dvidshub.net", "noaa.gov", "usgs.gov", "pexels.com", "pixabay.com", "coverr.co", "mixkit.co"];
+
+export const hostOf = (url: string) => {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+};
+const onSite = (host: string, sites: string[]) => sites.some((s) => host === s || host.endsWith(`.${s}`));
+
+/**
+ * Whether a video may be reused, going by what its page says: a site that publishes only such video,
+ * or a licence of public domain, CC0 or Creative Commons Attribution (with or without ShareAlike).
+ * Licences that forbid commercial use or changes (NC, ND) do not count: the clip is cut and shown
+ * in a video that may earn money.
+ */
+export function reuseAllowed(host: string, license?: string): boolean {
+  if (onSite(host, REUSE_SITES)) return true;
+  const l = (license ?? "").toLowerCase();
+  if (!l || /non-?commercial|no-?deriv|\bnc\b|\bnd\b|by-nc|by-nd|-nc-|-nd\b/.test(l)) return false;
+  return /public domain|publicdomain|cc0|creative commons attribution|creativecommons\.org\/licenses\/by(-sa)?\/|\bcc[- ]by\b/.test(l);
+}
+
+/** The searches made for a phrase: for "reuse", aimed at sites and licences that allow reuse. */
+export function webQueries(term: string, mode: WebClipMode): string[] {
+  const t = term.trim().slice(0, 100);
+  if (mode === "reuse")
+    return [`${t} video (site:commons.wikimedia.org OR site:nasa.gov OR site:dvidshub.net OR site:archive.org)`, `${t} creative commons video site:youtube.com`];
+  return [`${t} short video`, `${t} shorts site:youtube.com`];
+}
+
+/** Pages that cannot be one video: search pages, channels, playlists and the like. */
+export function maybeVideoPage(url: string): boolean {
+  if (!/^https?:\/\//i.test(url)) return false;
+  const host = hostOf(url);
+  if (!host) return false;
+  let path = "";
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return false;
+  }
+  if (onSite(host, ["youtube.com"])) return /^\/(watch|shorts\/|embed\/)/.test(path);
+  if (onSite(host, ["commons.wikimedia.org"])) return /\/wiki\/File:.+\.(webm|ogv|mp4|mov)$/i.test(decodeURIComponent(path));
+  if (onSite(host, ["archive.org"])) return path.startsWith("/details/");
+  return !/\/(search|results|playlist|channel|user|tag|tags|category|login)(\/|$)/i.test(path) && path !== "/";
+}
+
+const idOf = (url: string) => createHash("sha256").update(url).digest("hex").slice(0, 16);
+const clean = (v: unknown, max = 120) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+/** yt-dlp's description of a page's video as a candidate, or undefined when it is no use (a list, a live stream, too short or long). */
+export function candidateFrom(meta: any, pageUrl: string): FootageCandidate | undefined {
+  if (!meta || typeof meta !== "object" || meta._type === "playlist" || meta.is_live || meta.live_status === "is_live" || meta.live_status === "is_upcoming") return undefined;
+  const seconds = Number(meta.duration);
+  if (!(seconds >= MIN_CLIP_SECONDS && seconds <= MAX_WEB_SECONDS)) return undefined;
+  if (Number(meta.age_limit) >= 18) return undefined;
+  const url = clean(meta.webpage_url, 500) || pageUrl;
+  if (!/^https?:\/\//i.test(url)) return undefined;
+  const site = hostOf(url);
+  const preview = clean(meta.thumbnail, 1000);
+  const width = Number(meta.width) || undefined;
+  const height = Number(meta.height) || undefined;
+  const license = clean(meta.license, 200);
+  return {
+    provider: "web",
+    id: idOf(url),
+    kind: "video",
+    url,
+    pageUrl: url,
+    ...(/^https?:\/\//i.test(preview) ? { preview } : {}),
+    credit: clean(meta.uploader) || clean(meta.channel) || clean(meta.creator) || site,
+    title: clean(meta.title, 160),
+    site,
+    ...(license ? { license } : {}),
+    seconds,
+    ...(width && height ? { width, height } : {}),
+  };
+}
+
+// ---------- yt-dlp ----------
+
+const YTDLP_RELEASE = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
+/** Sites change often and yt-dlp follows them, so the app's own copy is fetched again when it is this old. */
+const YTDLP_MAX_AGE_MS = 14 * 86400_000;
+const ownCopy = () => resolve(config.dataDir, "tools", "yt-dlp", "yt-dlp");
+const assetName = () => (process.platform !== "linux" ? undefined : process.arch === "x64" ? "yt-dlp_linux" : process.arch === "arm64" ? "yt-dlp_linux_aarch64" : undefined);
+
+async function fetchOwnCopy(asset: string): Promise<void> {
+  const path = ownCopy();
+  mkdirSync(dirname(path), { recursive: true });
+  const sums = await fetch(`${YTDLP_RELEASE}/SHA2-256SUMS`, { signal: AbortSignal.timeout(30_000), redirect: "follow" });
+  if (!sums.ok) throw new Error(`the list of checksums answered ${sums.status}`);
+  const want = (await sums.text()).split("\n").map((l) => l.trim().split(/\s+/)).find((p) => p[1] === asset)?.[0];
+  if (!want) throw new Error("the list of checksums does not name the program");
+  const res = await fetch(`${YTDLP_RELEASE}/${asset}`, { signal: AbortSignal.timeout(120_000), redirect: "follow" });
+  if (!res.ok) throw new Error(`the download answered ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const got = createHash("sha256").update(bytes).digest("hex");
+  if (got !== want.toLowerCase()) throw new Error("the download does not match its checksum");
+  const part = `${path}.part`;
+  await Bun.write(part, bytes);
+  chmodSync(part, 0o755);
+  renameSync(part, path);
+  log.info(`yt-dlp downloaded into ${dirname(path)} (${Math.round(bytes.byteLength / 1048576)} MB, checksum checked)`);
+}
+
+let fetching: Promise<void> | undefined;
+
+/**
+ * The yt-dlp to run: YTDLP_PATH when set, then the app's own copy (downloaded on first use on a
+ * Linux server and again every two weeks, checked against the release's checksums), then one
+ * installed on the system. Throws a plain message when there is none.
+ */
+export async function ytdlpPath(): Promise<string> {
+  if (process.env.YTDLP_PATH) return process.env.YTDLP_PATH;
+  const own = ownCopy();
+  const asset = assetName();
+  const has = existsSync(own);
+  if (asset && process.env.YTDLP_AUTO_INSTALL !== "0" && (!has || Date.now() - statSync(own).mtimeMs > YTDLP_MAX_AGE_MS)) {
+    fetching ??= fetchOwnCopy(asset).finally(() => (fetching = undefined));
+    try {
+      await fetching;
+    } catch (e) {
+      log.info(`yt-dlp could not be downloaded (${(e as Error).message})${has ? "; the older copy is used" : ""}`);
+    }
+  }
+  if (existsSync(own)) return own;
+  const system = Bun.which("yt-dlp");
+  if (system) return system;
+  throw new PlainError(
+    asset
+      ? "The program that downloads web video (yt-dlp) could not be downloaded from GitHub. It is tried again with the next search."
+      : "Web video needs the program yt-dlp, which the app downloads by itself only on a Linux server. Install yt-dlp on this machine, or set YTDLP_PATH.",
+    "setup",
+  );
+}
+
+async function run(args: string[], timeoutMs: number): Promise<{ code: number | null; out: string; err: string }> {
+  const bin = await ytdlpPath();
+  const proc = Bun.spawn([bin, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  try {
+    const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    return { code: proc.signalCode ? null : code, out, err };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** yt-dlp's last line of complaint, in plain words. */
+function why(err: string): string {
+  const line = err.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("ERROR")).pop() ?? err.trim().split("\n").pop() ?? "";
+  if (/sign in to confirm|not a bot|429|rate.?limit/i.test(line)) return "the site refused the download from this server (it asks for a sign-in or limits requests)";
+  if (/private|members-only|login required|age/i.test(line)) return "the video is not open to everyone";
+  if (/unsupported url|no video|unable to extract/i.test(line)) return "no video could be read from the page";
+  return line.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?/, "").replace(/\.$/, "").slice(0, 160) || "no reason given";
+}
+
+/** What video a page holds, or undefined when yt-dlp finds none it can read. */
+async function describe(pageUrl: string): Promise<FootageCandidate | undefined> {
+  try {
+    const r = await run(["--dump-single-json", "--no-playlist", "--skip-download", "--no-warnings", "--socket-timeout", "15", "--", pageUrl], 30_000);
+    if (r.code !== 0) return undefined;
+    return candidateFrom(JSON.parse(r.out), pageUrl);
+  } catch (e) {
+    if (e instanceof PlainError) throw e;
+    return undefined;
+  }
+}
+
+// ---------- Venice's search ----------
+
+async function veniceSearch(query: string): Promise<string[]> {
+  const info = PROVIDERS.venice;
+  const key = await store.secret(info.secret);
+  if (!key) throw new PlainError("No Venice key is saved, so the web cannot be searched for video. Add it in Settings.", "auth");
+  let res: Response;
+  try {
+    res = await fetch(`${info.baseUrl()}/augment/search`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ query: query.slice(0, 400), limit: 10 }),
+      signal: AbortSignal.timeout(25_000),
+    });
+  } catch {
+    throw new TransientError("Venice's web search did not answer");
+  }
+  if (res.status === 429) throw new PlainError("Venice is limiting web searches for now (429).", "limit");
+  if (res.status >= 500) throw new TransientError(`Venice's web search answered ${res.status}`);
+  if (res.status === 401 || res.status === 403) throw new PlainError("Venice refused the key for its web search. Check it in Settings.", "auth");
+  if (res.status === 402) throw new PlainError("Venice says the account has no credit left for web searches (402).", "auth");
+  if (!res.ok) throw new PlainError(`Venice's web search rejected the request (${res.status}).`);
+  let body: any;
+  try {
+    body = await res.json();
+  } catch {
+    throw new PlainError("Venice's web search answered with something unreadable.");
+  }
+  return (Array.isArray(body?.results) ? body.results : []).map((r: any) => String(r?.url ?? "")).filter(Boolean);
+}
+
+const CACHE_MS = 20 * 60_000;
+const found = new Map<string, { at: number; list: FootageCandidate[] }>();
+
+/** Whether web video can be searched now: "" when it can, or why not. */
+export async function webReady(): Promise<string> {
+  if (!(await store.secret(PROVIDERS.venice.secret))) return "The web is not searched for video: no Venice key is saved. Add it in Settings.";
+  return "";
+}
+
+/**
+ * Videos on the web for a search phrase. A search is kept for 20 minutes, so looking at a story's
+ * options and then choosing one costs one search, not two.
+ */
+export async function webSearch(term: string, mode: WebClipMode): Promise<FootageCandidate[]> {
+  const k = `${mode}|${term.trim().toLowerCase()}`;
+  const kept = found.get(k);
+  if (kept && Date.now() - kept.at < CACHE_MS) return kept.list;
+  await ytdlpPath();
+  const pages: string[] = [];
+  let problem: unknown;
+  for (const q of webQueries(term, mode)) {
+    try {
+      for (const u of await withRetry("Venice's web search", () => veniceSearch(q), 2)) if (maybeVideoPage(u) && !pages.includes(u)) pages.push(u);
+    } catch (e) {
+      problem = e;
+    }
+  }
+  if (!pages.length && problem) throw problem;
+  const look = pages.slice(0, WEB_PAGES);
+  const out: FootageCandidate[] = [];
+  for (let i = 0; i < look.length; i += POOL) {
+    const got = await Promise.all(look.slice(i, i + POOL).map(describe));
+    for (const c of got) if (c && !out.some((x) => x.id === c.id) && (mode === "any" || reuseAllowed(c.site ?? "", c.license))) out.push(c);
+  }
+  const list = out.slice(0, FOOTAGE_RESULTS);
+  if (found.size > 60) found.clear();
+  found.set(k, { at: Date.now(), list });
+  return list;
+}
+
+/** Download a page's video to a file: an MP4 no larger than full HD when the site offers one. */
+export async function webDownload(pageUrl: string, path: string): Promise<void> {
+  if (!/^https?:\/\//i.test(pageUrl)) throw new PlainError("The video's address is not a web address.");
+  rmSync(path, { force: true });
+  const ffmpegDir = config.ffmpeg.includes("/") ? ["--ffmpeg-location", dirname(config.ffmpeg)] : [];
+  const r = await run(
+    ["--no-playlist", "--no-warnings", "--no-part", "--force-overwrites", "--socket-timeout", "20", "--max-filesize", `${Math.round(MAX_VIDEO_BYTES / 1048576)}M`, "-f", "bv*[height<=1080][ext=mp4]/bv*[height<=1080]/b[height<=1080]/b", ...ffmpegDir, "-o", path, "--", pageUrl],
+    240_000,
+  );
+  if (r.code === null) throw new PlainError("The web video took too long to download.");
+  if (r.code !== 0) throw new PlainError(`The web video could not be downloaded: ${why(r.err)}.`);
+  if (!existsSync(path)) throw new PlainError(`The web video is more than the ${Math.round(MAX_VIDEO_BYTES / 1048576)} MB allowed.`);
+  if (statSync(path).size < 1000) {
+    rmSync(path, { force: true });
+    throw new PlainError("The web video came back empty.");
+  }
+}

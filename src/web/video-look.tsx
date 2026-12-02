@@ -1,6 +1,7 @@
 // The "Video look" parts of the dashboard: sign-on and sign-off, the background, Check framing, and
 // the episode page's list of scenes with their graphics and camera settings.
 import { raw } from "hono/html";
+import { sourceName } from "../pipeline/footage";
 import type { Choice } from "../services/types";
 import { DEFAULT_SIGN_OFF, DEFAULT_SIGN_ON, MESSAGE_MAX, type Footage, type Run, type Settings } from "../types";
 import { PRESETS, type PresetName } from "../video/presets";
@@ -173,7 +174,6 @@ export function FramingPage(p: { preview?: string; previewNote?: string; stamp: 
 const GRAPHIC_LABEL = { chart: "Stock chart", card: "Headline card", photo: "Stock photo", none: "Background only" } as const;
 
 /** Episode page: each story's picture, graphic, camera setting and any warning (FR-35). */
-const LIBRARY = { pexels: "Pexels", pixabay: "Pixabay" } as const;
 const secs = (n: number) => `${Math.round(n)}s`;
 
 /** What stock video or photo a story got, where it came from, and when it shows; or why it got none. */
@@ -185,7 +185,7 @@ function FootageLine({ f }: { f?: Footage }) {
         {" "}
         by {f.credit} on{" "}
         <a href={f.pageUrl} target="_blank" rel="noopener">
-          {LIBRARY[f.provider]}
+          {sourceName(f)}
         </a>
       </>
     ) : null;
@@ -196,6 +196,7 @@ function FootageLine({ f }: { f?: Footage }) {
         {f.kind === "video" ? (
           <>
             Video clip{source}
+            {f.cut ? ` (seconds ${secs(f.cut.from)} to ${secs(f.cut.to)} of the original)` : ""}
             {f.from !== undefined && f.to !== undefined ? `, shown from ${secs(f.from)} to ${secs(f.to)} of the story` : f.note ? `. ${f.note}` : ", placed when the story is composed"}
           </>
         ) : f.kind === "still" ? (

@@ -338,7 +338,12 @@ export type Footage = {
   /** What was searched for. */
   term?: string;
   kind: "video" | "still" | "none";
-  provider?: "pexels" | "pixabay";
+  provider?: "pexels" | "pixabay" | "web";
+  /** A video found on the web: its title and the site it is on. */
+  title?: string;
+  site?: string;
+  /** A web video: the part of the original that was cut out for the story, in seconds. */
+  cut?: { from: number; to: number };
   /** Who made it, and its page at the provider, for the credits in the video's description. */
   credit?: string;
   pageUrl?: string;

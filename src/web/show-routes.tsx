@@ -94,6 +94,7 @@ function formFields(b: Record<string, unknown>, current?: Pick<Show, "ai">): Rec
   if (b.minStories !== undefined) out.minStories = str(b, "minStories");
   if (b.tickerSymbols !== undefined) out.tickerSymbols = str(b, "tickerSymbols");
   if (b.footagePercent !== undefined) out.footagePercent = str(b, "footagePercent");
+  if (b.webClips !== undefined) out.webClips = str(b, "webClips") || "off";
   if (b.minSentences !== undefined) out.minSentences = str(b, "minSentences");
   if (b.maxSentences !== undefined) out.maxSentences = str(b, "maxSentences");
   const sources: ShowFields["sources"] = [];

@@ -46,6 +46,12 @@ export interface WriterService {
    * when none fits.
    */
   pickFootage?(req: { headline: string; text: string; kind: "video" | "photo"; previews: string[]; ai?: AiChoice }): Promise<number | undefined>;
+  /**
+   * Looks at frames taken at even steps through one video (JPEGs, in order) and picks the one that
+   * shows the story's subject best, so that part of the video is the part shown. Returns its
+   * position, or undefined when none stands out.
+   */
+  pickMoment?(req: { headline: string; text: string; term: string; frames: Uint8Array[]; ai?: AiChoice }): Promise<number | undefined>;
   /** Whether the saved key of a service is accepted (Anthropic when none is named). */
   test(provider?: AiProvider): Promise<string>;
 }
@@ -95,9 +101,13 @@ export interface PriceService {
 }
 
 export type FootageProvider = "pexels" | "pixabay";
+/** Where a clip or photo comes from: a stock library, or a page found by searching the web (src/services/webclips.ts). */
+export type FootageSource = FootageProvider | "web";
+/** Which sites web video may be taken from: only those whose video may be reused, or any. */
+export type WebClipMode = "reuse" | "any";
 /** A stock video or photo a search found. */
 export type FootageCandidate = {
-  provider: FootageProvider;
+  provider: FootageSource;
   id: string;
   kind: "video" | "photo";
   /** The file to download: an MP4, or a JPG or PNG. */
@@ -110,6 +120,10 @@ export type FootageCandidate = {
   seconds?: number;
   width?: number;
   height?: number;
+  /** A web video: its title, the site it is on, and the licence its page states, if any. Its url is the page, not a file. */
+  title?: string;
+  site?: string;
+  license?: string;
 };
 export interface FootageService {
   /** The libraries a key is saved for, in the order they are searched. */
@@ -119,6 +133,12 @@ export interface FootageService {
   download(url: string, path: string): Promise<void>;
   /** A photo's bytes. */
   fetchPhoto(url: string): Promise<Uint8Array>;
+  /** Whether the web can be searched for video now: "" when it can, or why not. */
+  webReady?(): Promise<string>;
+  /** Videos on web pages found for a search phrase. */
+  webSearch?(term: string, mode: WebClipMode): Promise<FootageCandidate[]>;
+  /** Save a web page's video to disk. */
+  webDownload?(pageUrl: string, path: string): Promise<void>;
   test(provider: FootageProvider): Promise<string>;
 }
 

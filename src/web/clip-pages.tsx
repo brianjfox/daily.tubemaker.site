@@ -2,10 +2,11 @@
 // and the box an episode shows while it waits at a step-by-step stop.
 import type { ClipOptions } from "../pipeline/clip-options";
 import { chooseBlocked } from "../pipeline/clip-options";
+import { sourceName } from "../pipeline/footage";
 import { CHECKPOINTS, CHECKPOINT_TEXT, type Footage, type Run } from "../types";
 import { Flash, Page } from "./layout";
 
-const LIBRARY = { pexels: "Pexels", pixabay: "Pixabay" } as const;
+const SEARCHED = { web: "the web (through Venice)", pexels: "Pexels", pixabay: "Pixabay" } as const;
 const at = (run: Run) => `/episodes/${encodeURIComponent(run.id)}`;
 
 /** While a step-by-step episode waits: what was made, what approving does, and the buttons. */
@@ -52,16 +53,16 @@ function Has({ f }: { f?: Footage }) {
       by {f.credit} on{" "}
       {f.pageUrl ? (
         <a href={f.pageUrl} target="_blank" rel="noopener">
-          {LIBRARY[f.provider]}
+          {sourceName(f)}
         </a>
       ) : (
-        LIBRARY[f.provider]
+        sourceName(f)
       )}
     </>
   ) : null;
   return (
     <>
-      {f.kind === "video" ? <>Video clip{by}{f.seconds ? `, ${Math.round(f.seconds)} s long` : ""}</> : f.kind === "still" ? <>Photo{by}</> : <span class="muted">{f.note ?? "None"}</span>}
+      {f.kind === "video" ? <>Video clip{by}{f.seconds ? `, ${Math.round(f.seconds)} s long` : ""}{f.cut ? ` (seconds ${Math.round(f.cut.from)} to ${Math.round(f.cut.to)} of the original)` : ""}</> : f.kind === "still" ? <>Photo{by}</> : <span class="muted">{f.note ?? "None"}</span>}
       {f.chosenBy ? <span class="muted"> (your choice)</span> : null}
       {f.term ? <span class="muted"> · searched for "{f.term}"</span> : null}
     </>
@@ -172,7 +173,7 @@ export function ClipOptionsPage({ run, o, error, msg, kind }: { run: Run; o?: Cl
               </button>
             </form>
             <p class="hint">
-              Libraries searched: {o.libraries.map((l) => LIBRARY[l]).join(", then ") || "none"}. Nothing here is sent to HeyGen. Each search asks the AI service once or twice to pick among the
+              Searched: {o.libraries.map((l) => SEARCHED[l]).join(", then ") || "nothing"}. Nothing here is sent to HeyGen. Each search asks the AI service once or twice to pick among the
               results, as an episode does.
             </p>
             {o.canChoose && run.status === "review" ? (
@@ -204,7 +205,12 @@ export function ClipOptionsPage({ run, o, error, msg, kind }: { run: Run; o?: Cl
                   const picked = o.pick?.provider === c.provider && o.pick.id === c.id;
                   return (
                     <figure style="margin:0" data-testid="clip-candidate">
-                      {c.kind === "video" ? (
+                      {c.provider === "web" ? (
+                        // A web video's address is its page, so the preview picture leads there.
+                        <a href={c.pageUrl} target="_blank" rel="noopener" title="Watch it on its site">
+                          {c.preview ? <img class="still" src={c.preview} alt="" loading="lazy" referrerpolicy="no-referrer" style="aspect-ratio:16/9;object-fit:contain" /> : "Watch it on its site"}
+                        </a>
+                      ) : c.kind === "video" ? (
                         <video controls muted playsinline preload="none" poster={c.preview} src={c.url} />
                       ) : (
                         <img class="still" src={c.preview ?? c.url} alt="" loading="lazy" referrerpolicy="no-referrer" />
@@ -221,11 +227,24 @@ export function ClipOptionsPage({ run, o, error, msg, kind }: { run: Run; o?: Cl
                           </span>
                         ) : null}
                         <br />
+                        {c.title ? (
+                          <>
+                            <strong>{c.title}</strong>
+                            <br />
+                          </>
+                        ) : null}
                         {c.seconds ? `${Math.round(c.seconds)} s · ` : ""}
                         {c.width && c.height ? `${c.width}×${c.height} · ` : ""}by {c.credit} on{" "}
                         <a href={c.pageUrl} target="_blank" rel="noopener">
-                          {LIBRARY[c.provider]}
+                          {sourceName(c)}
                         </a>
+                        {c.provider === "web" ? (
+                          <span class="muted" data-testid="web-note">
+                            {" "}
+                            · {c.license ? `licence: ${c.license}` : "no licence stated"}
+                            {c.seconds && c.seconds > 16 ? " · the best 15 seconds are cut out when used" : ""}
+                          </span>
+                        ) : null}
                         {o.canChoose ? (
                           <form method="post" action={`${at(run)}/clips/${o.n}`} style="margin-top:6px">
                             <input type="hidden" name="provider" value={c.provider} />

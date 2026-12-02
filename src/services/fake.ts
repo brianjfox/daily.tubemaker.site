@@ -58,6 +58,14 @@ export const fakeControl = {
   footageTermsFail: false,
   /** Length of every stand-in stock clip, in seconds. */
   footageSeconds: 12,
+  /** Stand-in web video: the searches made, how long and which way up each video is, whether any are found or can be downloaded, and which frame the picker chooses. */
+  webSearches: [] as { term: string; mode: string }[],
+  webSeconds: 40,
+  webPortrait: false,
+  webNone: false,
+  webDownloadFails: false,
+  momentPick: 3 as number | "none",
+  momentRequests: [] as { headline: string; term: string; frames: number }[],
   /** Every writing request, with the show's prompt, so tests can see what the writer was given. */
   writeRequests: [] as WriteRequest[],
   /** Show names whose next HeyGen request fails, to prove one show's failure does not stop another. */
@@ -105,6 +113,13 @@ export const fakeControl = {
     this.footagePickRequests = [];
     this.footageTermsFail = false;
     this.footageSeconds = 12;
+    this.webSearches = [];
+    this.webSeconds = 40;
+    this.webPortrait = false;
+    this.webNone = false;
+    this.webDownloadFails = false;
+    this.momentPick = 3;
+    this.momentRequests = [];
     mediaFaults.failClips = new Set();
     mediaFaults.failOnce = true;
     mediaFaults.delayMs = 0;
@@ -266,6 +281,10 @@ export const fakeServices: Services = {
       fakeControl.footagePickRequests.push({ headline: req.headline, kind: req.kind, previews: req.previews });
       if (fakeControl.footagePick === "none") return undefined;
       return fakeControl.footagePick === "first" ? 0 : Math.min(fakeControl.footagePick, req.previews.length - 1);
+    },
+    async pickMoment(req) {
+      fakeControl.momentRequests.push({ headline: req.headline, term: req.term, frames: req.frames.length });
+      return fakeControl.momentPick === "none" ? undefined : Math.min(fakeControl.momentPick, req.frames.length - 1);
     },
     async test() {
       return "Stand-in writing service is working.";
@@ -431,6 +450,34 @@ export const fakeServices: Services = {
     },
     async fetchPhoto() {
       return fakePhoto();
+    },
+    async webReady() {
+      return (await store.secret("veniceKey")) ? "" : "The web is not searched for video: no Venice key is saved. Add it in Settings.";
+    },
+    async webSearch(term, mode) {
+      fakeControl.webSearches.push({ term, mode });
+      if (fakeControl.webNone) return [];
+      const slug = encodeURIComponent(term.replace(/\s+/g, "-"));
+      const site = mode === "reuse" ? "commons.example" : "shorts.example";
+      return [1, 2, 3].map((n) => ({
+        provider: "web" as const,
+        id: `web-${slug}-${n}`,
+        kind: "video" as const,
+        url: `https://${site}/watch/${slug}-${n}`,
+        pageUrl: `https://${site}/watch/${slug}-${n}`,
+        preview: `https://${site}/thumb/${slug}-${n}.jpg`,
+        credit: `Web Maker ${n}`,
+        title: `${term} clip ${n}`,
+        site,
+        ...(mode === "reuse" ? { license: "Creative Commons Attribution license (reuse allowed)" } : {}),
+        seconds: fakeControl.webSeconds,
+        ...(fakeControl.webPortrait ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 }),
+      }));
+    },
+    async webDownload(_url, path) {
+      if (fakeControl.webDownloadFails) throw new PlainError("The web video could not be downloaded: the site refused the download from this server (it asks for a sign-in or limits requests).");
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(path, JSON.stringify({ fake: "web", durationSec: fakeControl.webSeconds, ...(fakeControl.webPortrait ? { width: 1080, height: 1920 } : { width: 1920, height: 1080 }) }));
     },
     async test(provider) {
       if (!(await store.secret(provider === "pexels" ? "pexelsKey" : "pixabayKey"))) throw new PlainError(`No ${provider === "pexels" ? "Pexels" : "Pixabay"} key saved. Add the free key in Settings.`);

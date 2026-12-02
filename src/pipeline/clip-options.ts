@@ -7,10 +7,10 @@
 import { existsSync } from "node:fs";
 import { ActionError } from "../errors";
 import { services } from "../services";
-import type { FootageCandidate, FootageProvider } from "../services/types";
+import type { FootageCandidate, FootageSource } from "../services/types";
 import { store } from "../store";
 import type { Footage, Run, StoryPart } from "../types";
-import { fallbackTerm, searchFootage, takeStill, takeVideo } from "./footage";
+import { fallbackTerm, searchFootage, takeStill, takeVideo, webMode } from "./footage";
 import { isRunning, remakeStory } from "./run";
 
 export type ClipKind = "video" | "photo";
@@ -23,11 +23,11 @@ export type ClipOptions = {
   kind: ClipKind;
   /** What the story has now, when the episode has looked for clips. */
   current?: Footage;
-  /** The libraries searched, in order. */
-  libraries: FootageProvider[];
+  /** What was searched, in order: the web first when the show searches it for video, then the libraries. */
+  libraries: FootageSource[];
   candidates: FootageCandidate[];
   /** The result an episode would get for this search, when one fits. */
-  pick?: { provider: FootageProvider; id: string };
+  pick?: { provider: FootageSource; id: string };
   problems: string[];
   /** Whether a result can be chosen for the story now, and why not when it cannot. */
   canChoose: boolean;
@@ -74,9 +74,11 @@ export async function clipOptions(run: Run, n: number, ask: { term?: string; kin
   }
   const whyNot = chooseBlocked(run, part.storyId);
   const base = { n, part, term, kind, ...(current ? { current } : {}), canChoose: !whyNot, ...(whyNot ? { whyNot } : {}) };
-  const libraries = await svc.footage.providers();
+  const web = kind === "video" ? webMode(run.show?.webClips) : undefined;
+  const webOn = Boolean(web) && Boolean(svc.footage.webSearch) && !(await svc.footage.webReady?.());
+  const libraries: FootageSource[] = [...(webOn ? (["web"] as const) : []), ...(await svc.footage.providers())];
   if (!libraries.length) return { ...base, libraries, candidates: [], problems: ["No Pixabay or Pexels key is saved, so nothing can be searched. Add a free Pixabay key in Settings."] };
-  const { pick, found, problems } = await searchFootage(kind, term, part, ai, true);
+  const { pick, found, problems } = await searchFootage(kind, term, part, ai, true, web);
   return { ...base, libraries, candidates: found, ...(pick ? { pick: { provider: pick.provider, id: pick.id } } : {}), problems };
 }
 
@@ -116,18 +118,19 @@ export async function chooseClip(id: string, n: number, choice: ClipChoice): Pro
   }
   const kind: ClipKind = choice.kind === "photo" ? "photo" : "video";
   const term = String(choice.term ?? "").trim().slice(0, 100);
-  const provider = (await services().footage.providers()).find((p) => p === choice.provider);
+  const web = kind === "video" && choice.provider === "web" ? webMode(run.show?.webClips) : undefined;
+  const provider = web && services().footage.webSearch ? ("web" as const) : (await services().footage.providers()).find((p) => p === choice.provider);
   if (!provider || !term || !choice.id) throw new ActionError("Choose one of the search results.", 400);
   let found: FootageCandidate[];
   try {
-    found = await services().footage.search(provider, kind, term);
+    found = provider === "web" ? await services().footage.webSearch!(term, web!) : await services().footage.search(provider, kind, term);
   } catch (e) {
-    throw new ActionError(`The library could not be searched again (${plain(e)}). Nothing was changed.`, 409);
+    throw new ActionError(`${provider === "web" ? "The web" : "The library"} could not be searched again (${plain(e)}). Nothing was changed.`, 409);
   }
   const pick = found.find((c) => c.id === String(choice.id));
-  if (!pick) throw new ActionError(`That result is no longer among what the library finds for "${term}". Search again and choose another. Nothing was changed.`, 409);
+  if (!pick) throw new ActionError(`That result is no longer among what ${provider === "web" ? "the web search" : "the library"} finds for "${term}". Search again and choose another. Nothing was changed.`, 409);
   try {
-    if (kind === "video") await takeVideo(run, f, pick);
+    if (kind === "video") await takeVideo(run, f, pick, { part, term, ai: run.show?.ai?.footage });
     else await takeStill(f, pick);
   } catch (e) {
     throw new ActionError(`That ${kind === "video" ? "video clip" : "photo"} could not be used (${plain(e)}). Nothing was changed.`, 409);

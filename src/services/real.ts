@@ -101,7 +101,8 @@ const NO_THINKING_BY_DEFAULT = /^claude-(3|sonnet-4-[0-6]|opus-4-[0-8]|haiku-4-5
 const THINKING_ROOM = 12_000;
 
 /** One picture or piece of text in a request, in the shape Anthropic takes; turned into each other service's own shape. */
-type Part = { type: "text"; text: string } | { type: "image"; source: { type: "url"; url: string } };
+type Part = { type: "text"; text: string } | { type: "image"; source: { type: "url"; url: string } | { type: "base64"; media_type: string; data: string } };
+const imageAddress = (s: Extract<Part, { type: "image" }>["source"]) => (s.type === "url" ? s.url : `data:${s.media_type};base64,${s.data}`);
 
 /** The web request for one answer from the chosen service: where, with which headers, and the body. */
 function requestFor(provider: AiProvider, base: string, key: string, model: string, prompt: string | unknown[], maxTokens: number): { url: string; headers: Record<string, string>; body: unknown } {
@@ -115,7 +116,7 @@ function requestFor(provider: AiProvider, base: string, key: string, model: stri
   const content =
     typeof prompt === "string"
       ? prompt
-      : (prompt as Part[]).map((p) => (p.type === "image" ? { type: "image_url", image_url: { url: p.source.url } } : { type: "text", text: p.text }));
+      : (prompt as Part[]).map((p) => (p.type === "image" ? { type: "image_url", image_url: { url: imageAddress(p.source) } } : { type: "text", text: p.text }));
   return {
     url: `${base}/chat/completions`,
     headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
@@ -237,6 +238,16 @@ Choose the one that fits the story's subject best and would not mislead a viewer
 Answer with JSON only, in this shape: {"pick": 2, "text": false}  ("pick" is the picture's number, or 0 for none; "text" says whether words are visible in the picked one.)`;
 }
 
+/** Asks which of a video's frames shows a story's subject best, so that part of the video is the part shown. */
+export function pickMomentPrompt(req: { headline: string; text: string; term: string; frames: unknown[] }): string {
+  return `Above are ${req.frames.length} numbered frames taken at even steps through one video, in order. A few seconds of that video will be shown in a news video during the story between the markers, while the presenter reads it. The video was found by searching for "${between(req.term).slice(0, 100)}".
+<<<STORY
+${between(req.headline)}: ${between(req.text).slice(0, 600)}
+STORY>>>
+Choose the frame whose part of the video shows the story's subject best. Prefer a frame with no words, captions, subtitles, title cards, logos or watermarks, and without a person talking to the camera. If no frame shows the subject, answer 0.
+Answer with JSON only, in this shape: {"pick": 3}  ("pick" is the frame's number, or 0 for none.)`;
+}
+
 /** The picked position (from 0), or undefined for none or an unreadable answer. */
 export function parseFootagePick(text: string, count: number): number | undefined {
   try {
@@ -299,6 +310,12 @@ Answer with JSON only, in this shape: {"feeds":[{"name":"Outlet name","url":"htt
     req.previews.forEach((url, i) => content.push({ type: "text", text: `Picture ${i + 1}:` }, { type: "image", source: { type: "url", url } }));
     content.push({ type: "text", text: pickFootagePrompt(req) });
     return parseFootagePick(await askWriterOnce(content, 200, 45_000, req.ai), req.previews.length);
+  },
+  async pickMoment(req) {
+    const content: unknown[] = [];
+    req.frames.forEach((bytes, i) => content.push({ type: "text", text: `Frame ${i + 1}:` }, { type: "image", source: { type: "base64", media_type: "image/jpeg", data: Buffer.from(bytes).toString("base64") } }));
+    content.push({ type: "text", text: pickMomentPrompt(req) });
+    return parseFootagePick(await askWriterOnce(content, 200, 45_000, req.ai), req.frames.length);
   },
   async test(provider = "anthropic") {
     const info = PROVIDERS[provider];

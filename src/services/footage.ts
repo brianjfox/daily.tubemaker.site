@@ -6,6 +6,7 @@ import { renameSync, rmSync } from "node:fs";
 import { PlainError, TransientError, withRetry } from "../retry";
 import { store } from "../store";
 import type { FootageCandidate, FootageProvider, FootageService } from "./types";
+import { webDownload, webReady, webSearch } from "./webclips";
 
 const NAMES: Record<FootageProvider, string> = { pexels: "Pexels", pixabay: "Pixabay" };
 const KEYS = { pexels: "pexelsKey", pixabay: "pixabayKey" } as const;
@@ -151,6 +152,9 @@ export const realFootage: FootageService = {
     if (bytes.byteLength > MAX_PHOTO_BYTES) throw new PlainError("The stock photo is larger than 10 MB.");
     return bytes;
   },
+  webReady,
+  webSearch,
+  webDownload,
   async test(provider) {
     const found = await searchOne(provider, "video", "city skyline");
     return `${NAMES[provider]} accepted the key (the test search found ${found.length} usable video ${found.length === 1 ? "clip" : "clips"}).`;

@@ -1021,6 +1021,26 @@ function EditorBody({ v }: { v: EditorView }) {
         <section class="card" aria-labelledby="h-clips" data-panel="look" id="tab-look">
           <h2 id="h-clips">Look: video clips and charts</h2>
           {!v.isNew ? <AiPicker v={v} job="footage" what="Writes the search phrase for each story and looks at the results to pick the clip or photo that fits. Pick a model that can read pictures." /> : null}
+          <label for="webClips">Video clips from the web</label>
+          <select id="webClips" name="webClips" style="width:auto" data-testid="web-clips">
+            <option value="off" selected={(s.webClips ?? "off") === "off"}>
+              Off: stock libraries only
+            </option>
+            <option value="reuse" selected={s.webClips === "reuse"}>
+              On: only video that may be reused
+            </option>
+            <option value="any" selected={s.webClips === "any"}>
+              On: video from any site
+            </option>
+          </select>
+          <p class="hint">
+            When on, the app first searches the web for each story's phrase through Venice's search (needs the Venice key in the global Settings; about 2 cents a story), downloads the
+            video that fits, and cuts out the 15 seconds that show the story's subject best; an upright "short" is set in the middle of the wide picture. When nothing fitting is found or the
+            site refuses the download, the stock libraries are used as before. <strong>Only video that may be reused</strong> keeps video whose page states public domain, CC0 or Creative
+            Commons Attribution, and video from sites that publish only such video (Wikimedia Commons, NASA and the like). <strong>Video from any site</strong> also takes YouTube Shorts and
+            other video that is someone's copyright: showing it on your channel can bring copyright claims or strikes, and that risk is yours. Every web video is credited with a link in the
+            video's description.
+          </p>
           <label for="footagePercent">Stories with a video clip (percent)</label>
           <input id="footagePercent" name="footagePercent" type="number" min="0" max="100" step="1" value={String(s.footagePercent ?? DEFAULT_FOOTAGE_PERCENT)} style="max-width:8em" data-testid="footage-percent" />
           <p class="hint">

@@ -8,15 +8,15 @@
 // Nothing here can fail an episode: every problem becomes a note on the story and a warning on
 // the episode, and the story is shown the usual way. One search is made per turn and saved, so a
 // restart carries on where it was.
-import { renameSync, rmSync } from "node:fs";
+import { readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { clock, log } from "../config";
 import { files } from "../files/store";
 import { media } from "../compose/media";
 import { services } from "../services";
 import { MIN_CLIP_SECONDS } from "../services/footage";
-import type { FootageCandidate } from "../services/types";
-import { DEFAULT_FOOTAGE_PERCENT, type AiChoice, type ShowSnapshot } from "../show-types";
+import type { FootageCandidate, FootageSource, WebClipMode } from "../services/types";
+import { DEFAULT_FOOTAGE_PERCENT, type AiChoice, type ShowSnapshot, type WebClips } from "../show-types";
 import { store } from "../store";
 import type { Footage, Run, StoryPart } from "../types";
 import { panel } from "../video/card";
@@ -30,6 +30,15 @@ export const CUTAWAY_MAX = 14;
 export const CUTAWAY_MIN = 3;
 /** The clip fades in and out over this long. */
 export const CUTAWAY_FADE = 0.3;
+/** The part cut out of a video found on the web is at most this long: a little more than is ever shown. */
+export const WEB_PART_SECONDS = CUTAWAY_MAX + 1;
+/** How many frames of a web video are looked at to find its best part. */
+export const WEB_FRAMES = 6;
+
+/** Where a clip or photo is from, by name: the library, or the site a web video is on. */
+export const sourceName = (f: { provider?: FootageSource; site?: string }) => (f.provider === "web" ? f.site || "the web" : f.provider === "pexels" ? "Pexels" : "Pixabay");
+/** The show's choice for web video when it is switched on, else undefined. */
+export const webMode = (w?: WebClips): WebClipMode | undefined => (w === "reuse" || w === "any" ? w : undefined);
 
 /** How many of n stories get a clip or photo at a percentage. */
 export const footageTarget = (percent: number, stories: number) => Math.min(stories, Math.max(0, Math.round((percent / 100) * stories)));
@@ -96,15 +105,23 @@ export async function searchFootage(
   part: Pick<StoryPart, "headline" | "text">,
   ai?: AiChoice,
   all = false,
+  web?: WebClipMode,
 ): Promise<{ pick?: FootageCandidate; found: FootageCandidate[]; problems: string[] }> {
   const svc = services();
   const problems: string[] = [];
   const found: FootageCandidate[] = [];
   let pick: FootageCandidate | undefined;
-  for (const provider of await svc.footage.providers()) {
+  // A show that searches the web for video does so first; the stock libraries follow.
+  const sources: FootageSource[] = await svc.footage.providers();
+  if (web && kind === "video" && svc.footage.webSearch) {
+    const notReady = (await svc.footage.webReady?.()) ?? "";
+    if (notReady) problems.push(plain(notReady));
+    else sources.unshift("web");
+  }
+  for (const provider of sources) {
     let got: FootageCandidate[];
     try {
-      got = await svc.footage.search(provider, kind, term);
+      got = provider === "web" ? await svc.footage.webSearch!(term, web!) : await svc.footage.search(provider, kind, term);
     } catch (e) {
       problems.push(plain(e));
       continue;
@@ -128,22 +145,65 @@ export async function searchFootage(
   return { pick, found, problems };
 }
 
-/** Download a found video as a story's clip and check it; the story keeps what it had when that fails. */
-export async function takeVideo(run: Run, f: Footage, pick: FootageCandidate) {
-  const path = join(files.ensure(files.workDir(run.id)), `footage-${f.key}.mp4`);
-  const fresh = `${path}.new.mp4`;
+/**
+ * Where the best part of a web video starts: frames are taken at even steps through it and the AI
+ * service picks the one that shows the story's subject best. Without an answer, the middle part.
+ */
+async function bestStart(file: string, total: number, length: number, dir: string, pick: FootageCandidate, ctx?: { part: Pick<StoryPart, "headline" | "text">; term?: string; ai?: AiChoice }): Promise<number> {
+  const room = total - length;
+  const starts = Array.from({ length: WEB_FRAMES }, (_, i) => (room * i) / (WEB_FRAMES - 1));
+  const middle = room / 2;
+  const picker = services().writer.pickMoment;
+  if (!picker || !ctx) return middle;
+  let frames: string[] = [];
   try {
-    await services().footage.download(pick.url, fresh);
+    frames = await media().frames(file, starts.map((s) => s + length / 2), dir);
+    const i = await picker({ headline: ctx.part.headline, text: ctx.part.text, term: ctx.term || pick.title || "", frames: frames.map((p) => new Uint8Array(readFileSync(p))), ai: ctx.ai });
+    return i !== undefined && starts[i] !== undefined ? starts[i]! : middle;
+  } catch (e) {
+    log.info(`the best part of a web video could not be chosen (${plain(e)}); its middle is used`);
+    return middle;
+  } finally {
+    for (const p of frames) rmSync(p, { force: true });
+  }
+}
+
+/**
+ * Download a found video as a story's clip and check it; the story keeps what it had when that
+ * fails. A video found on the web is downloaded whole, and the part that fits the story best is cut
+ * out of it (an upright one is set in a 16:9 frame); a stock library's clip is used as it comes.
+ */
+export async function takeVideo(run: Run, f: Footage, pick: FootageCandidate, ctx?: { part: Pick<StoryPart, "headline" | "text">; term?: string; ai?: AiChoice }) {
+  const dir = files.ensure(files.workDir(run.id));
+  const path = join(dir, `footage-${f.key}.mp4`);
+  const fresh = `${path}.new.mp4`;
+  const whole = `${path}.web.mp4`;
+  let cut: { from: number; to: number } | undefined;
+  try {
+    if (pick.provider === "web") {
+      const svc = services().footage;
+      if (!svc.webDownload) throw new Error("web video cannot be downloaded here");
+      await svc.webDownload(pick.url, whole);
+      const src = await media().probe(whole);
+      const total = src.durationSec || pick.seconds || 0;
+      if (!src.hasVideo) throw new Error("the file is not a video");
+      if (total < MIN_CLIP_SECONDS) throw new Error("the clip is too short");
+      const length = Math.min(WEB_PART_SECONDS, total);
+      const from = total > length + 1 ? await bestStart(whole, total, length, dir, pick, ctx) : 0;
+      await media().cut({ file: whole, out: fresh, from, seconds: length, portrait: Boolean(src.width && src.height && src.height > src.width) });
+      cut = { from: Math.round(from * 10) / 10, to: Math.round((from + length) * 10) / 10 };
+    } else await services().footage.download(pick.url, fresh);
     const probe = await media().probe(fresh);
     const seconds = probe.durationSec || pick.seconds || 0;
     if (!probe.hasVideo) throw new Error("the file is not a video");
     if (seconds < MIN_CLIP_SECONDS) throw new Error("the clip is too short");
     renameSync(fresh, path);
     const had = f.imageId;
-    Object.assign(f, { kind: "video", provider: pick.provider, credit: pick.credit, pageUrl: pick.pageUrl, preview: pick.preview, file: path, seconds: Math.round(seconds * 100) / 100, imageId: undefined, from: undefined, to: undefined, note: undefined });
+    Object.assign(f, { kind: "video", provider: pick.provider, credit: pick.credit, pageUrl: pick.pageUrl, preview: pick.preview, title: pick.title, site: pick.site, cut, file: path, seconds: Math.round(seconds * 100) / 100, imageId: undefined, from: undefined, to: undefined, note: undefined });
     if (had) await store.deleteImage(had).catch(() => {});
   } finally {
     rmSync(fresh, { force: true });
+    rmSync(whole, { force: true });
   }
 }
 
@@ -151,7 +211,7 @@ export async function takeVideo(run: Run, f: Footage, pick: FootageCandidate) {
 export async function takeStill(f: Footage, pick: FootageCandidate) {
   const imageId = await saveStill(await services().footage.fetchPhoto(pick.url));
   const had = f.imageId;
-  Object.assign(f, { kind: "still", provider: pick.provider, credit: pick.credit, pageUrl: pick.pageUrl, preview: pick.preview, imageId, file: undefined, seconds: undefined, from: undefined, to: undefined, note: undefined });
+  Object.assign(f, { kind: "still", provider: pick.provider, credit: pick.credit, pageUrl: pick.pageUrl, preview: pick.preview, title: undefined, site: undefined, cut: undefined, imageId, file: undefined, seconds: undefined, from: undefined, to: undefined, note: undefined });
   if (had) await store.deleteImage(had).catch(() => {});
 }
 
@@ -203,7 +263,9 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
       // A step-by-step episode lists its stories even when the show asks for no clips, so the owner can choose some.
       if ((!target && !run.stepByStep) || run.pictures?.some((p) => p.storyId && p.imageId)) return done();
       const providers = await services().footage.providers();
-      if (!providers.length) {
+      // A show that searches the web for video needs no stock library.
+      const webOn = Boolean(webMode(sh.webClips)) && !(await services().footage.webReady?.());
+      if (!providers.length && !webOn) {
         if (target) note(run, `No story got a video clip: no Pixabay or Pexels key is saved. Add a free Pixabay key in Settings, or set this show's share of stories with a video clip to 0.`);
         return done();
       }
@@ -234,13 +296,25 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
       next.triedVideo = true;
       touch(run, `Looking for a video clip for story ${n} ("${next.term}")`);
       await store.saveRun(run);
-      const { pick, problems } = await searchFootage("video", next.term!, partOf(next)!, sh.ai?.footage);
+      const { pick, problems } = await searchFootage("video", next.term!, partOf(next)!, sh.ai?.footage, false, webMode(sh.webClips));
       if (pick) {
         try {
-          await takeVideo(run, next, pick);
+          await takeVideo(run, next, pick, { part: partOf(next)!, term: next.term, ai: sh.ai?.footage });
           touch(run, `Found a video clip for story ${n}`);
         } catch (e) {
           next.note = `A video clip was found but could not be used (${plain(e)}).`;
+          // A web video that could not be fetched (sites often refuse servers): the stock libraries are tried instead.
+          if (pick.provider === "web") {
+            const again = await searchFootage("video", next.term!, partOf(next)!, sh.ai?.footage);
+            if (again.pick) {
+              try {
+                await takeVideo(run, next, again.pick);
+                touch(run, `Found a video clip for story ${n}`);
+              } catch (e2) {
+                next.note = `A video clip was found but could not be used (${plain(e2)}).`;
+              }
+            }
+          }
         }
       } else next.note = problems.length ? `No video clip: ${problems.join("; ")}.` : `No fitting video clip was found for "${next.term}".`;
       await store.saveRun(run);
@@ -287,11 +361,10 @@ export async function findFootage(run: Run, sh: ShowSnapshot): Promise<"again" |
 export function footageCredits(run: Run): string {
   const used = (run.footage ?? []).filter((f) => (f.kind === "video" && f.from !== undefined) || f.kind === "still");
   if (!used.length) return "";
-  const name = { pexels: "Pexels", pixabay: "Pixabay" };
   const seen = new Set<string>();
   const lines: string[] = [];
   for (const f of used) {
-    const line = `${f.kind === "video" ? "Video" : "Photo"} by ${f.credit} on ${name[f.provider!]}: ${f.pageUrl}`;
+    const line = `${f.kind === "video" ? "Video" : "Photo"}${f.provider === "web" && f.title ? ` "${f.title}"` : ""} by ${f.credit} on ${sourceName(f)}: ${f.pageUrl}`;
     if (!seen.has(line)) lines.push(line);
     seen.add(line);
   }

@@ -143,6 +143,22 @@ export function joinArgs(s: JoinSpec): string[] {
   ];
 }
 
+/** Cutting a part out of a found video so it can be shown in a story: which part, and whether the video is upright. */
+export type CutSpec = { file: string; out: string; from: number; seconds: number; portrait?: boolean };
+
+/**
+ * ffmpeg's arguments to cut a part out of a video as a silent MP4 no larger than full HD. An upright
+ * video (a "short") is set in the middle of a 16:9 frame over a blurred, enlarged copy of itself,
+ * so none of it is cropped away when it fills the picture.
+ */
+export function cutArgs(s: CutSpec): string[] {
+  const head = ["-ss", s.from.toFixed(2), "-t", s.seconds.toFixed(2), "-i", s.file, "-an"];
+  const video = s.portrait
+    ? ["-filter_complex", "[0:v]split[a][b];[a]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,boxblur=24:4[bg];[b]scale=-2:1080[fg];[bg][fg]overlay=(W-w)/2:0,setsar=1[v]", "-map", "[v]"]
+    : ["-vf", "scale='min(1920,iw)':-2,setsar=1"];
+  return [...head, ...video, "-r", String(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", s.out];
+}
+
 /** Test switches: clips whose composing fails (by key), to prove one clip is retried alone (FR-59). */
 export const mediaFaults = { failClips: new Set<string>(), failOnce: true, delayMs: 0, log: [] as { out: string; start: number; end: number }[] };
 
@@ -158,6 +174,10 @@ export interface Media {
   join(spec: JoinSpec, onProgress?: (sec: number) => void): Promise<void>;
   /** A stand-in presenter clip, for the stand-in HeyGen. */
   standInPresenter(path: string, seconds: number, mode: "transparent" | "green", width?: number, height?: number): Promise<void>;
+  /** One small JPEG of the video at each of the given times, written into dir; returns their paths in order. */
+  frames(file: string, times: number[], dir: string): Promise<string[]>;
+  /** Cut a part out of a video (see cutArgs). */
+  cut(spec: CutSpec): Promise<void>;
 }
 
 const listText = (clips: string[]) => clips.map((c) => `file '${c.replace(/'/g, "'\\''")}'`).join("\n") + "\n";
@@ -174,6 +194,18 @@ export const realMedia: Media = {
   },
   async standInPresenter(path, seconds, mode, width, height) {
     await runFfmpeg(standInPresenterArgs(path, seconds, mode, width, height), { nice: false });
+  },
+  async frames(file, times, dir) {
+    const out: string[] = [];
+    for (const [i, t] of times.entries()) {
+      const p = `${dir}/frame-${i + 1}.jpg`;
+      await runFfmpeg(["-ss", t.toFixed(2), "-i", file, "-frames:v", "1", "-vf", "scale=512:-2", "-q:v", "6", p], { nice: false, timeoutMs: 30_000 });
+      out.push(p);
+    }
+    return out;
+  },
+  async cut(spec) {
+    await runFfmpeg(cutArgs(spec), { timeoutMs: 5 * 60_000 });
   },
 };
 
@@ -236,6 +268,18 @@ export const fakeMedia: Media = {
   },
   async standInPresenter(path, seconds, mode) {
     writeFileSync(path, JSON.stringify({ fake: "presenter", durationSec: seconds, width: 1920, height: 1080, mode }));
+  },
+  async frames(file, times, dir) {
+    if (!readFake(file)) throw new MediaError(`ffmpeg could not read ${file.split("/").pop()}.`);
+    return times.map((t, i) => {
+      const p = `${dir}/frame-${i + 1}.jpg`;
+      writeFileSync(p, `frame at ${t.toFixed(2)}`);
+      return p;
+    });
+  },
+  async cut(spec) {
+    if (!readFake(spec.file)) throw new MediaError(`ffmpeg could not read ${spec.file.split("/").pop()}.`);
+    writeFileSync(spec.out, JSON.stringify({ fake: "footage", durationSec: spec.seconds, width: 1920, height: 1080, cut: { from: spec.from, seconds: spec.seconds, portrait: Boolean(spec.portrait) } }));
   },
 };
 
