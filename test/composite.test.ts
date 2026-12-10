@@ -183,7 +183,7 @@ describe("composite episodes", () => {
     expect(preview.json.symbols).toEqual(["NVDA", "ZZZZ"]);
     expect(preview.json.text).toContain("NVDA 1");
     expect(preview.json.text).toContain("close)");
-    expect(preview.json.text).toContain("Not investment advice");
+    expect(preview.json.text).not.toContain("Not investment advice");
     expect(preview.json.problems.join(" ")).toContain("ZZZZ"); // the stand-in price service does not know it
     fakeControl.priceRequests = [];
     await runNowAndWait(call);

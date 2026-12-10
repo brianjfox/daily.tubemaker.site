@@ -6,7 +6,7 @@
 import { writeFileSync } from "node:fs";
 import { ffprobe } from "../../src/compose/ffmpeg";
 import { placeInPixels, PRESENTER, SIZES } from "../../src/compose/layout";
-import { adviceTagPng, lowerThirdPng, tickerBar, tickerSpeed, tickerStripPng } from "../../src/compose/layers";
+import { lowerThirdPng, tickerBar, tickerSpeed, tickerStripPng } from "../../src/compose/layers";
 import { clipArgs, joinArgs } from "../../src/compose/media";
 import { buildTicker } from "../../src/ticker/build";
 import { cardSvg } from "../../src/video/card";
@@ -47,13 +47,11 @@ for (const name of ["1080p", "720p"] as const) {
   const composeMin = (Date.now() - t0) / 60000;
   const strip = await tickerStripPng(buildTicker(["First headline of the day about AI", "Second headline", "Third headline"], [{ symbol: "NVDA", close: 181.2, previous: 179.1, asOf: "2026-11-26", basis: "previous close" }]), size);
   writeFileSync(out(`strip-${name}.png`), strip.png);
-  const tag = await adviceTagPng(size);
-  writeFileSync(out(`tag-${name}.png`), tag.png);
   const list = out(`list-${name}.txt`);
   writeFileSync(list, clips.map((c) => `file '${c}'`).join("\n"));
   const bar = tickerBar(size);
   const final = out(`final-${name}.mp4`);
-  const j = await measure(["nice", "-n", "10", config.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", ...joinArgs({ out: final, clips, listFile: list, size, ticker: { strip: out(`strip-${name}.png`), loopWidth: strip.loopWidth, y: bar.y, speed: tickerSpeed(size), from: 0, to: 9999, tag: { png: out(`tag-${name}.png`), width: tag.width } } })]);
+  const j = await measure(["nice", "-n", "10", config.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", ...joinArgs({ out: final, clips, listFile: list, size, ticker: { strip: out(`strip-${name}.png`), loopWidth: strip.loopWidth, y: bar.y, speed: tickerSpeed(size), from: 0, to: 9999 } })]);
   peak = Math.max(peak, j.peakMb);
   const total = (Date.now() - t0) / 60000;
   const len = (await ffprobe(final)).durationSec;

@@ -1,10 +1,10 @@
-// The pictures laid over the video by ffmpeg: the lower-third headline (FR-55), the ticker strip
-// (FR-56) and its "Not investment advice" tag (FR-57). Each is drawn with the app's own renderer and
+// The pictures laid over the video by ffmpeg: the lower-third headline (FR-55) and the ticker strip
+// (FR-56). Each is drawn with the app's own renderer and
 // bundled font, on a solid panel, so ffmpeg needs no fonts. Text sizes follow NFR-12: at least 4% of
 // the picture height for the lower third and 3% for the ticker.
 import { esc } from "../video/card";
 import { measureText, svgToPng } from "../video/render";
-import { NOT_ADVICE, type TickerItem } from "../ticker/build";
+import { type TickerItem } from "../ticker/build";
 import { LOWER_THIRD, TICKER_BAR, type Size } from "./layout";
 
 export const LOWER_THIRD_TEXT_SHARE = 0.045;
@@ -62,7 +62,7 @@ export function tickerBar(size: Size) {
 /** Whole pixels per frame at 30 frames a second, an even number: the overlay places pictures on even pixels, so an odd step would judder. */
 export const tickerSpeed = (_size: Size) => 4;
 
-const COLORS = { headline: "#ffffff", up: "#4ade80", down: "#f87171", flat: "#e5e7eb", note: "#f2c46d" };
+const COLORS = { headline: "#ffffff", up: "#4ade80", down: "#f87171", flat: "#e5e7eb" };
 
 /**
  * The ticker strip: the items once round (repeated until at least a frame wide), then the same again,
@@ -87,7 +87,7 @@ export async function tickerStripPng(items: TickerItem[], size: Size): Promise<{
   for (const copy of [0, 1]) {
     let x = copy * loopWidth;
     for (const { i, w } of list) {
-      const fill = i.kind === "headline" ? COLORS.headline : i.kind === "note" ? COLORS.note : COLORS[i.change];
+      const fill = i.kind === "headline" ? COLORS.headline : COLORS[i.change];
       body += text(x + gap / 2, baseline, bar.fontPx, fill, i.text);
       // A small square between items.
       const s = Math.round(bar.fontPx * 0.22);
@@ -97,14 +97,4 @@ export async function tickerStripPng(items: TickerItem[], size: Size): Promise<{
   }
   const svg = svgOpen(total, bar.h) + `<rect x="0" y="0" width="${total}" height="${bar.h}" fill="${PANEL}"/>` + body + `</svg>`;
   return { png: await svgToPng(svg, total), loopWidth, height: bar.h };
-}
-
-/** The fixed "Not investment advice" tag at the right end of the bar, shown whenever prices scroll by. */
-export async function adviceTagPng(size: Size): Promise<{ png: Uint8Array; width: number; height: number }> {
-  const bar = tickerBar(size);
-  const label = NOT_ADVICE.toUpperCase();
-  const fontPx = bar.fontPx;
-  const w = Math.ceil(measureText(label, fontPx) + fontPx * 1.4);
-  const svg = svgOpen(w, bar.h) + `<rect x="0" y="0" width="${w}" height="${bar.h}" fill="${ACCENT}"/>` + text(fontPx * 0.7, bar.h / 2 + fontPx * 0.36, fontPx, "#0e1a2b", label) + `</svg>`;
-  return { png: await svgToPng(svg, w), width: w, height: bar.h };
 }

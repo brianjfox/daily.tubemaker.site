@@ -17,7 +17,7 @@ import { store } from "../store";
 import { buildTicker, DEFAULT_TICKER_SYMBOLS } from "../ticker/build";
 import type { Clip, Picture, Run } from "../types";
 import { chooseAngles } from "../video/angles";
-import { adviceTagPng, lowerThirdPng, tickerBar, tickerSpeed, tickerStripPng } from "../compose/layers";
+import { lowerThirdPng, tickerBar, tickerSpeed, tickerStripPng } from "../compose/layers";
 import { placeInPixels, PRESENTER, SIZES, usablePresets } from "../compose/layout";
 import { media } from "../compose/media";
 import { MediaError } from "../compose/ffmpeg";
@@ -387,14 +387,8 @@ export async function joinFinal(run: Run, sh: ShowSnapshot, costPerMinute: numbe
       const bar = tickerBar(size);
       const strip = await tickerStripPng(items, size);
       writeFileSync(join(work, "ticker.png"), strip.png);
-      let tag;
-      if (quotes.length) {
-        const t = await adviceTagPng(size);
-        writeFileSync(join(work, "advice.png"), t.png);
-        tag = { png: join(work, "advice.png"), width: t.width };
-      }
       // Hidden during the sign-on and sign-off.
-      ticker = { strip: join(work, "ticker.png"), loopWidth: strip.loopWidth, y: bar.y, speed: tickerSpeed(size), from: lengths[0]!, to: total - lengths.at(-1)!, ...(tag ? { tag } : {}) };
+      ticker = { strip: join(work, "ticker.png"), loopWidth: strip.loopWidth, y: bar.y, speed: tickerSpeed(size), from: lengths[0]!, to: total - lengths.at(-1)! };
     }
     const out = files.finalPath(run.id);
     const joinStarted = Date.now();

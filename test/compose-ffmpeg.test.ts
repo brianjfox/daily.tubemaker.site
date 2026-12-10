@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkFfmpeg, ffprobe, runFfmpeg } from "../src/compose/ffmpeg";
 import { headInFrame, placeInPixels, PRESENTER, SIZES } from "../src/compose/layout";
-import { adviceTagPng, lowerThirdPng, tickerBar, tickerSpeed, tickerStripPng } from "../src/compose/layers";
+import { lowerThirdPng, tickerBar, tickerSpeed, tickerStripPng } from "../src/compose/layers";
 import { realMedia, type ClipSpec } from "../src/compose/media";
 import { buildTicker } from "../src/ticker/build";
 import { cardSvg } from "../src/video/card";
@@ -182,9 +182,7 @@ describe.skipIf(!have)("composing with real ffmpeg", () => {
     const clips = [await makeClip("j1", "green", "wide", 1.5), await makeClip("j2", "green", "close", 2, "Second story"), await makeClip("j3", "transparent", "medium", 2, "Third story")];
     const items = buildTicker(["First headline of the day", "Second headline"], [{ symbol: "NVDA", close: 181.2, previous: 179, asOf: "2026-11-26", basis: "previous close" }]);
     const strip = await tickerStripPng(items, size);
-    const tag = await adviceTagPng(size);
     writeFileSync(join(dir, "strip.png"), strip.png);
-    writeFileSync(join(dir, "tag.png"), tag.png);
     const bar = tickerBar(size);
     const speed = tickerSpeed(size);
     const out = join(dir, "final.mp4");
@@ -193,7 +191,7 @@ describe.skipIf(!have)("composing with real ffmpeg", () => {
       clips,
       listFile: join(dir, "list.txt"),
       size,
-      ticker: { strip: join(dir, "strip.png"), loopWidth: strip.loopWidth, y: bar.y, speed, from: 0, to: 99, tag: { png: join(dir, "tag.png"), width: tag.width } },
+      ticker: { strip: join(dir, "strip.png"), loopWidth: strip.loopWidth, y: bar.y, speed, from: 0, to: 99 },
     });
     const p = await ffprobe(out);
     expect(Math.abs(p.durationSec - 5.5)).toBeLessThan(0.2);

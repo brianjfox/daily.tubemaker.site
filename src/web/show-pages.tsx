@@ -1088,7 +1088,7 @@ function EditorBody({ v }: { v: EditorView }) {
               <label for="tickerSymbols">Stock symbols in the scrolling ticker</label>
               <input type="text" id="tickerSymbols" name="tickerSymbols" value={(s.tickerSymbols ?? []).join(", ")} data-testid="ticker-symbols" />
               <p class="hint">
-                Up to 12, separated by commas; leave empty for headlines only. Prices are fetched once a day and marked with their date and "Not investment advice".{" "}
+                Up to 12, separated by commas; leave empty for headlines only. Prices are fetched once a day and marked with their date.{" "}
                 <button class="btn" type="submit" formaction={`/shows/${id}/ticker-preview`} data-testid="ticker-preview">
                   Preview the ticker
                 </button>

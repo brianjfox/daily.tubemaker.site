@@ -1,15 +1,14 @@
-// What the scrolling ticker says (FR-56, FR-57): the day's headlines in story order with the show's
+// What the scrolling ticker says (FR-56): the day's headlines in story order with the show's
 // stock prices spread between them, each price with its symbol, latest close, change and the date
-// it is as of. Whenever prices appear, "Not investment advice" is in the ticker too.
+// it is as of.
 
 export const DEFAULT_TICKER_SYMBOLS = ["NVDA", "MSFT", "GOOG", "AAPL", "AMZN", "META", "TSLA"];
 export const MAX_TICKER_SYMBOLS = 12;
-export const NOT_ADVICE = "Not investment advice";
 
 /** One symbol's latest price: its close on `asOf` and the close before it. */
 export type Quote = { symbol: string; close: number; previous?: number; asOf: string; basis: "previous close" | "delayed"; stale?: boolean };
 
-export type TickerItem = { kind: "headline"; text: string } | { kind: "price"; text: string; change: "up" | "down" | "flat" } | { kind: "note"; text: string };
+export type TickerItem = { kind: "headline"; text: string } | { kind: "price"; text: string; change: "up" | "down" | "flat" };
 
 /** Clean a typed list of symbols: upper case, letters, digits, dot and dash, no repeats, at most 12. */
 export function cleanSymbols(input: string | string[]): { symbols: string[]; problem?: string } {
@@ -34,7 +33,7 @@ export function priceText(q: Quote): { text: string; change: "up" | "down" | "fl
 
 /**
  * Headlines in story order, with the prices spread evenly between them (about the same number after
- * each headline), and "Not investment advice" after each group of prices.
+ * each headline).
  */
 export function buildTicker(headlines: string[], quotes: Quote[]): TickerItem[] {
   const items: TickerItem[] = [];
@@ -46,7 +45,6 @@ export function buildTicker(headlines: string[], quotes: Quote[]): TickerItem[] 
     const group = quotes.slice(q, q + per);
     q += group.length;
     for (const g of group) items.push({ kind: "price", ...priceText(g) });
-    if (group.length) items.push({ kind: "note", text: NOT_ADVICE });
   };
   if (!heads.length) pushPrices();
   for (const h of heads) {

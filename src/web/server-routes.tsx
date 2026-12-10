@@ -18,7 +18,7 @@ import { PlainError } from "../retry";
 import { tick } from "../scheduler";
 import { getShow } from "../shows/store";
 import { store } from "../store";
-import { buildTicker, cleanSymbols, NOT_ADVICE, tickerText } from "../ticker/build";
+import { buildTicker, cleanSymbols, tickerText } from "../ticker/build";
 import { PRESET_NAMES } from "../video/presets";
 import { Flash, fmtDateTime, Page, SettingsTabs } from "./layout";
 import { httpsView, type HttpsView } from "../ops/https";
@@ -61,7 +61,7 @@ async function tickerPreview(showId: string, symbolsGiven?: string | string[]) {
   if (!headlines.length) headlines = ["Example headline: the first story of the day", "Example headline: the second story"];
   const { quotes, problems } = r.symbols.length ? await tickerQuotes(r.symbols) : { quotes: [], problems: [] };
   const items = buildTicker(headlines, quotes);
-  return { symbols: r.symbols, text: tickerText(items), items, problems, notAdvice: quotes.length ? NOT_ADVICE : undefined };
+  return { symbols: r.symbols, text: tickerText(items), items, problems };
 }
 
 export function serverRoutes(app: Hono) {

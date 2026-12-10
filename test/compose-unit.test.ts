@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { headInFrame, placementProblem, PRESENTER, SIZES, usablePresets, HEAD_MARGIN_TOP, LOWER_THIRD, TICKER_BAR } from "../src/compose/layout";
 import { lowerThirdPng, tickerBar, tickerSpeed, LOWER_THIRD_MIN_SHARE } from "../src/compose/layers";
 import { clipArgs, joinArgs } from "../src/compose/media";
-import { buildTicker, cleanSymbols, NOT_ADVICE, priceText } from "../src/ticker/build";
+import { buildTicker, cleanSymbols, priceText } from "../src/ticker/build";
 import { GRAPHIC_BOX, overlaps } from "../src/video/presets";
 import { anglesFollowRule, chooseAngles } from "../src/video/angles";
 
@@ -36,23 +36,20 @@ describe("presenter framing (FR-27, AC-25, AC-26)", () => {
   });
 });
 
-describe("ticker (FR-56, FR-57)", () => {
+describe("ticker (FR-56)", () => {
   const q = (symbol: string, close: number, previous: number) => ({ symbol, close, previous, asOf: "2026-11-26", basis: "previous close" as const });
-  test("headlines in story order with prices spread between them, dated, and Not investment advice after each group", () => {
+  test("headlines in story order with prices spread between them, dated, with no advice note", () => {
     const items = buildTicker(["One", "Two", "Three"], [q("NVDA", 110, 100), q("MSFT", 99, 100), q("AAPL", 50, 50)]);
     expect(items.map((i) => i.text)).toEqual([
       "One",
       "NVDA 110.00 +10.0% (Nov 26 close)",
-      NOT_ADVICE,
       "Two",
       "MSFT 99.00 -1.0% (Nov 26 close)",
-      NOT_ADVICE,
       "Three",
       "AAPL 50.00 0.0% (Nov 26 close)",
-      NOT_ADVICE,
     ]);
   });
-  test("an empty stock list shows headlines only, with no advice note", () => {
+  test("an empty stock list shows headlines only", () => {
     expect(buildTicker(["One", "Two"], []).map((i) => i.text)).toEqual(["One", "Two"]);
   });
   test("delayed prices say so", () => {

@@ -44,7 +44,7 @@ export type JoinSpec = {
   /** A text file listing the clips for ffmpeg's joiner; written next to the output. */
   listFile: string;
   size: Size;
-  ticker?: { strip: string; loopWidth: number; y: number; speed: number; from: number; to: number; tag?: { png: string; width: number } };
+  ticker?: { strip: string; loopWidth: number; y: number; speed: number; from: number; to: number };
 };
 
 const hex = (c: string) => `0x${c.replace("#", "")}`;
@@ -126,11 +126,6 @@ export function joinArgs(s: JoinSpec): string[] {
     // n is the frame number of the whole video, so the strip moves the same whole pixels every frame, across every cut.
     f.push(`[${last}][1:v]overlay=x='-mod(n*${t.speed},${t.loopWidth})':y=${t.y}:eval=frame:shortest=1:${when}[tk]`);
     last = "tk";
-    if (t.tag) {
-      args.push("-loop", "1", "-framerate", String(FPS), "-i", t.tag.png);
-      f.push(`[${last}][2:v]overlay=x=${s.size.width - t.tag.width}:y=${t.y}:shortest=1:${when}[tg]`);
-      last = "tg";
-    }
   }
   return [
     ...args,
