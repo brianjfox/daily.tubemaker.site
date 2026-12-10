@@ -72,7 +72,7 @@ All automated checks run with `bun test` (in CHECKS.txt), using stand-in HeyGen,
 - [ ] AC-21: API test of the request's first and last scene text; real video watched by hand.
   - Done: `test/api.test.ts` first test and `test/video.test.ts` "defaults are spoken first and last word for word" (first and last scene exactly as in Settings, the script has no greeting or goodbye of its own). Still to do: watch a real video.
 - [x] AC-22: API test on Settings save, Reset and the next request.
-  - `test/video.test.ts` "defaults are spoken first and last…" (empty and 301-character messages refused with the reason, 300 accepted, next run speaks the new words, Reset returns the default exactly) and "the Settings form saves the messages as typed…" (page form and its Reset button).
+  - `test/video.test.ts` "defaults are spoken first and last…" (empty and 513-character messages refused with the reason, 512 accepted, next run speaks the new words, Reset returns the default exactly) and "the Settings form saves the messages as typed…" (page form and its Reset button).
 - [x] AC-23: unit test of the angle rule plus API test with six and two stories.
   - `test/video-unit.test.ts` "camera changes" (every count 3 to 30 over 28 dates) and `test/video.test.ts` "six stories…" and "two stories…".
 - [ ] AC-24: API test of the lead-in scene before every story and the recorded look; real video by hand.

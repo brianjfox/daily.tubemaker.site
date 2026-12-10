@@ -39,7 +39,7 @@ export const fixMovedFeeds = (sources: Source[]): Source[] => sources.map((s) =>
 
 export const DEFAULT_SIGN_ON = "Hello, and welcome to AI Daily.  I'm your host, Brian Fox.";
 export const DEFAULT_SIGN_OFF = "Thanks for watching AI Daily, and I look forward to seeing you tomorrow";
-export const MESSAGE_MAX = 300;
+export const MESSAGE_MAX = 512;
 
 /** A sign-on or sign-off message: spoken exactly as written, so it is kept as typed. */
 const Message = (what: string) =>

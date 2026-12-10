@@ -354,7 +354,7 @@ describe("each show's presenter, messages and publishing", () => {
     expect((await call("GET", `/api/shows/${space.id}`)).json.show.signOn).toBe(""); // only a draft
     expect(draftMessage("Thanks for watching AI Daily, see you tomorrow on ai daily", "Cooking Hour", ["AI Daily"])).toBe("Thanks for watching Cooking Hour, see you tomorrow on Cooking Hour");
 
-    expect((await call("PUT", `/api/shows/${space.id}`, { signOn: "x".repeat(301) })).json.error).toContain("at most 300 characters");
+    expect((await call("PUT", `/api/shows/${space.id}`, { signOn: "x".repeat(513) })).json.error).toContain("at most 512 characters");
     await call("PUT", `/api/shows/${space.id}`, { signOn: "Hello, space fans." });
     await call("POST", "/api/runs", { showId: space.id });
     await waitIdle();

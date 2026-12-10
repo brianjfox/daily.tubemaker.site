@@ -44,10 +44,10 @@ describe("sign-on and sign-off (AC-21, AC-22)", () => {
     const empty = await call("PUT", "/api/settings", { signOn: "   " });
     expect(empty.status).toBe(400);
     expect(empty.json.error).toContain("cannot be empty");
-    const long = await call("PUT", "/api/settings", { signOff: "x".repeat(301) });
+    const long = await call("PUT", "/api/settings", { signOff: "x".repeat(513) });
     expect(long.status).toBe(400);
-    expect(long.json.error).toContain("at most 300 characters");
-    expect((await call("PUT", "/api/settings", { signOff: "y".repeat(300) })).status).toBe(200);
+    expect(long.json.error).toContain("at most 512 characters");
+    expect((await call("PUT", "/api/settings", { signOff: "y".repeat(512) })).status).toBe(200);
 
     const on = "Good evening from the AI desk.  This is Brian.";
     const off = "That's the news. See you tomorrow!";
@@ -71,7 +71,7 @@ describe("sign-on and sign-off (AC-21, AC-22)", () => {
     const html = (await call("GET", "/settings")).text;
     expect(html).toContain('data-testid="signOn-input"');
     expect(html).toContain('formaction="/settings/reset-message/signOff"');
-    expect(html).toContain(`${DEFAULT_SIGN_ON.length} / 300 characters`);
+    expect(html).toContain(`${DEFAULT_SIGN_ON.length} / 512 characters`);
     expect(html).toContain("Check framing");
   });
 
